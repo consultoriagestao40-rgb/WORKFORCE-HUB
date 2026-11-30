@@ -523,16 +523,17 @@ export async function processApprovalDecision(
 
         // 2. Processamento NÍVEL 2 (N2)
         if (request.status === ApprovalStatus.PENDENTE_N2) {
-            // Ninguém delibera na própria solicitação (nem ADMIN)
-            if (request.requesterId === user.id) {
-                throw new Error("Você é o solicitante deste pedido e não pode deliberar na sua própria solicitação.");
-            }
-
             let canApproveN2 = false;
             const dbApprover = await prisma.user.findUnique({
                 where: { id: user.id },
                 select: { isApproverN2: true, role: true }
             });
+
+            // Regra contra autoaprovação: solicitantes comuns ou N1 não autoaprovam no N2.
+            // Apenas ADMIN com alçada N2 (Diretoria Executiva máxima) pode deliberar nas solicitações abertas diretamente por ele.
+            if (request.requesterId === user.id && !(dbApprover?.isApproverN2 && user.role === 'ADMIN')) {
+                throw new Error("Você é o solicitante deste pedido e não pode deliberar na sua própria solicitação.");
+            }
 
             // N2 = exclusivamente quem tem a flag de aprovador N2 (Diretoria).
             // Role ADMIN sozinho NÃO basta (ex: Gestor N1 com acesso admin).
