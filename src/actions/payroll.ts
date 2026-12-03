@@ -66,6 +66,7 @@ export interface PayrollPreviewItem {
     // Proventos e Descontos Avulsos / Secullum
     ajudaCusto: number;
     adicionalViagem: number;
+    adicionalSobreaviso: number;
     dependentsCount: number;
     salarioFamilia: number;
     absenteismoAward: number;
@@ -366,6 +367,7 @@ export async function getPayrollPreview(year: number, month: number, targetEmplo
                     irrfDeduction: 0,
                     ajudaCusto: 0,
                     adicionalViagem: 0,
+                    adicionalSobreaviso: 0,
                     dependentsCount: emp.dependentsCount || 0,
                     salarioFamilia: 0,
                     absenteismoAward: 0,
@@ -669,9 +671,10 @@ export async function getPayrollPreview(year: number, month: number, targetEmplo
         const horasExtras100Value = Math.round((hourlyRate * 2.0 * extras100Hours) * 100) / 100;
         const adicionalNoturnoValue = Math.round((hourlyRate * 0.2 * adicionalNoturnoHours) * 100) / 100;
 
-        // Proventos avulsos
+        // Proventos avulsos (pagos em folha — nunca incluir Assiduidade Cartão VA / outrosAdicionais aqui)
         const ajudaCusto = customAjudaCusto !== null ? customAjudaCusto : (emp.ajudaCusto || 0);
         const adicionalViagem = emp.adicionalViagem || 0;
+        const adicionalSobreaviso = monthlyAdj.adicionalSobreaviso ? Math.round((parseFloat(monthlyAdj.adicionalSobreaviso) || 0) * 100) / 100 : 0;
         const dependentsCount = emp.dependentsCount || 0;
         const salarioFamilia = (totalGrossSalaryBase <= 1819.26 && dependentsCount > 0) ? Math.round((62.15 * dependentsCount) * 100) / 100 : 0;
 
@@ -869,6 +872,7 @@ export async function getPayrollPreview(year: number, month: number, targetEmplo
             irrfDeduction,
             ajudaCusto,
             adicionalViagem,
+            adicionalSobreaviso,
             dependentsCount,
             salarioFamilia,
             absenteismoAward,

@@ -35,7 +35,7 @@ const RUBRICAS = [
     { code: "42",   label: "42 - HORAS FALTAS DSR",                 field: "dsrHours",              unit: "h"  },
     { code: "269",  label: "269 - Informativo AUXILIO COMBUSTIVEL", field: "ajudaCusto",            unit: "R$" },
     { code: "272",  label: "272 - PREMIO DE ASSIDUIDADE",           field: "absenteismoAward",      unit: "R$" },
-    { code: "273",  label: "273 - ADICIONAL DE SOBREAVISO",         field: "outrosAdicionais",      unit: "R$" },
+    { code: "273",  label: "273 - ADICIONAL DE SOBREAVISO",         field: "adicionalSobreaviso",   unit: "R$" },
     { code: "150",  label: "150 - HORAS EXTRAS",                    field: "extras50Hours",         unit: "h"  },
     { code: "200",  label: "200 - HORAS EXTRAS 100%",               field: "extras100Hours",        unit: "h"  },
     { code: "8069", label: "8069 - HORAS FALTAS PARCIAL",           field: "atrasosHours",          unit: "h"  },
