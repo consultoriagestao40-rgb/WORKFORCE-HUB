@@ -28,18 +28,17 @@ import { getPayrollPreview, PayrollPreviewItem } from "@/actions/payroll";
 import * as XLSX from "xlsx";
 
 // ─── Mapeamento exato das Rubricas Onvio ────────────────────────────────────
+// Horas no Onvio (Domínio) são lançadas no formato sexagesimal HH:MM (ex: 98:00, 36:40, 07:20)
 const RUBRICAS = [
-    { code: "25",   label: "25 - ADICIONAL NOTURNO (HORAS)",        field: "adicionalNoturnoHours", unit: "h"  },
-    { code: "40",   label: "40 - HORAS FALTAS",                     field: "faltasCount",           unit: "h"  },
-    { code: "42",   label: "42 - HORAS FALTAS DSR",                 field: "dsrDeductionsCount",    unit: "h"  },
-    { code: "269",  label: "269 - Informativo AUXILIO COMBUSTIVEL",  field: "ajudaCusto",            unit: "R$" },
+    { code: "25",   label: "25 - ADICIONAL NOTURNO (INFOR)",        field: "adicionalNoturnoHours", unit: "h"  },
+    { code: "40",   label: "40 - HORAS FALTAS",                     field: "faltasHours",           unit: "h"  },
+    { code: "42",   label: "42 - HORAS FALTAS DSR",                 field: "dsrHours",              unit: "h"  },
+    { code: "269",  label: "269 - Informativo AUXILIO COMBUSTIVEL", field: "ajudaCusto",            unit: "R$" },
     { code: "272",  label: "272 - PREMIO DE ASSIDUIDADE",           field: "absenteismoAward",      unit: "R$" },
     { code: "273",  label: "273 - ADICIONAL DE SOBREAVISO",         field: "outrosAdicionais",      unit: "R$" },
     { code: "150",  label: "150 - HORAS EXTRAS",                    field: "extras50Hours",         unit: "h"  },
     { code: "200",  label: "200 - HORAS EXTRAS 100%",               field: "extras100Hours",        unit: "h"  },
     { code: "8069", label: "8069 - HORAS FALTAS PARCIAL",           field: "atrasosHours",          unit: "h"  },
-    { code: "201",  label: "201 - HORAS EXTRAS NOTURNAS 100%",      field: "horasExtras100Value",   unit: "R$" },
-    { code: "202",  label: "202 - HORAS EXTRAS NOTURNAS 50%",       field: "horasExtras50Value",    unit: "R$" },
     { code: "205",  label: "205 - EMPRESTIMO",                      field: "emprestimos",           unit: "R$" },
     { code: "230",  label: "230 - ADICIONAL DE VIAGENS",            field: "adicionalViagem",       unit: "R$" },
     { code: "52",   label: "52 - MENSALIDADE SINDICAL",             field: "sindicato",             unit: "R$" },
@@ -48,6 +47,15 @@ const RUBRICAS = [
 ] as const;
 
 type RubricaField = typeof RUBRICAS[number]["field"];
+
+/** Converte horas decimais para o formato de relógio HH:MM do Onvio (ex: 7.3333 -> "07:20", 98 -> "98:00") */
+function formatOnvioHours(decimalHours: number): string {
+    if (!decimalHours || decimalHours <= 0) return "00:00";
+    const totalMinutes = Math.round(decimalHours * 60);
+    const h = Math.floor(totalMinutes / 60);
+    const m = totalMinutes % 60;
+    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+}
 
 const MESES = [
     "Janeiro","Fevereiro","Março","Abril","Maio","Junho",
@@ -240,7 +248,8 @@ export default function PayrollOnvioPage() {
                 launchedIds.has(item.employeeId) ? "SIM" : "NÃO",
                 ...RUBRICAS.map(r => { 
                     const v = getVal(item, r.field); 
-                    return v === 0 ? "" : v; 
+                    if (v <= 0) return "";
+                    return r.unit === "h" ? formatOnvioHours(v) : Math.round(v * 100) / 100;
                 }),
             ]);
             const ws = XLSX.utils.aoa_to_sheet([header, ...rows]);
@@ -629,14 +638,36 @@ export default function PayrollOnvioPage() {
                                             {/* Rubricas */}
                                             {RUBRICAS.map(r => {
                                                 const val = getVal(item, r.field);
+                                                const extraTooltip =
+                                                    r.code === "40" && item.faltasCount > 0
+                                                        ? `${item.faltasCount} dia(s) de falta • Jornada líquida descontando almoço`
+                                                        : r.code === "42" && item.dsrDeductionsCount > 0
+                                                        ? `${item.dsrDeductionsCount} DSR(s) perdido(s) pela CLT (${item.workload || 220}h / 30 por DSR)`
+                                                        : undefined;
                                                 return (
-                                                    <td key={r.code} className="py-2.5 px-4 border-l border-slate-100 text-right whitespace-nowrap">
+                                                    <td
+                                                        key={r.code}
+                                                        title={extraTooltip}
+                                                        className="py-2.5 px-4 border-l border-slate-100 text-right whitespace-nowrap"
+                                                    >
                                                         {val > 0 ? (
                                                             r.unit === "h" ? (
-                                                                <span className="font-mono font-bold text-emerald-600">
-                                                                    {val.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                                                                    <span className="text-[10px] text-slate-400 font-normal ml-0.5">h</span>
-                                                                </span>
+                                                                <div className="inline-flex flex-col items-end leading-tight">
+                                                                    <span className="font-mono font-bold text-emerald-600">
+                                                                        {formatOnvioHours(val)}
+                                                                        <span className="text-[10px] text-slate-400 font-normal ml-0.5">h</span>
+                                                                    </span>
+                                                                    {r.code === "40" && item.faltasCount > 0 && (
+                                                                        <span className="text-[9px] text-slate-400 font-semibold">
+                                                                            ({item.faltasCount} {item.faltasCount === 1 ? "dia" : "dias"})
+                                                                        </span>
+                                                                    )}
+                                                                    {r.code === "42" && item.dsrDeductionsCount > 0 && (
+                                                                        <span className="text-[9px] text-slate-400 font-semibold">
+                                                                            ({item.dsrDeductionsCount} {item.dsrDeductionsCount === 1 ? "DSR" : "DSRs"})
+                                                                        </span>
+                                                                    )}
+                                                                </div>
                                                             ) : (
                                                                 <span className="font-mono font-bold text-emerald-600">
                                                                     {val.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}
@@ -670,7 +701,7 @@ export default function PayrollOnvioPage() {
                                                 {total > 0 ? (
                                                     r.unit === "h" ? (
                                                         <span className="font-mono text-orange-600">
-                                                            {total.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                            {formatOnvioHours(total)}
                                                             <span className="text-[10px] text-slate-400 font-normal ml-0.5">h</span>
                                                         </span>
                                                     ) : (

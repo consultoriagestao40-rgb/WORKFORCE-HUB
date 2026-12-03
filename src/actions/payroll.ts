@@ -4,7 +4,13 @@ import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth";
 import { revalidatePath } from "next/cache";
 import { getBenefitsCalculation } from "./benefits";
-import { resolveEmployeeAssignment, getUniqueWeeksCount } from "@/lib/payroll";
+import {
+    resolveEmployeeAssignment,
+    getCltDsrLostCount,
+    getOccurrenceAbsenceMinutes,
+    getNetShiftMinutesForDate
+} from "@/lib/payroll";
+import { getHolidaysForYear } from "@/lib/business-days";
 
 export interface PayrollOccurrenceDetail {
     id: string;
@@ -12,6 +18,7 @@ export interface PayrollOccurrenceDetail {
     type: string;
     notes?: string;
     rawType?: string;
+    hours?: number;
 }
 
 export interface PayrollPreviewItem {
@@ -22,6 +29,8 @@ export interface PayrollPreviewItem {
     clientName: string;
     hasInssRetention?: boolean;
     postoName: string;
+    workload?: number;
+    dailyShiftHours?: number;
     baseSalary: number;
     insalubridade: number;
     periculosidade: number;
@@ -31,10 +40,12 @@ export interface PayrollPreviewItem {
     
     // Occurrences
     faltasCount: number;
+    faltasHours: number;
     atestadosCount: number;
     occurrencesList: PayrollOccurrenceDetail[];
     faltaDeduction: number;
     dsrDeductionsCount: number;
+    dsrHours: number;
     dsrDeduction: number;
     
     // Benefits Discounts & Bases
@@ -164,8 +175,8 @@ export async function getPayrollPreview(year: number, month: number, targetEmplo
         quarterlyWhere.employeeId = targetEmployeeId;
     }
 
-    // Parallel fetch: Active employees (with filtered vacations) + quarterly occurrences + benefits calculation
-    const [employees, quarterlyOccurrences, benefitsRes] = await Promise.all([
+    // Parallel fetch: Active employees (with filtered vacations) + quarterly occurrences + benefits calculation + holidays
+    const [employees, quarterlyOccurrences, benefitsRes, holidaysStartYear, holidaysEndYear] = await Promise.all([
         prisma.employee.findMany({
             where: whereEmployees,
             include: {
@@ -228,7 +239,14 @@ export async function getPayrollPreview(year: number, month: number, targetEmplo
         getBenefitsCalculation(year, month, targetEmployeeId).catch(err => {
             console.error("Erro ao obter cálculo de benefícios para a folha:", err);
             return { items: [], config: null, currentUserId: null };
-        })
+        }),
+        getHolidaysForYear(startYear).catch(() => new Set<string>()),
+        startYear !== year ? getHolidaysForYear(year).catch(() => new Set<string>()) : Promise.resolve(new Set<string>())
+    ]);
+
+    const extraHolidayDates = new Set<string>([
+        ...Array.from(holidaysStartYear || []),
+        ...Array.from(holidaysEndYear || [])
     ]);
 
     const quarterlyFailsSet = new Set(quarterlyOccurrences.map(o => o.employeeId).filter(Boolean) as string[]);
@@ -237,6 +255,9 @@ export async function getPayrollPreview(year: number, month: number, targetEmplo
     const items: PayrollPreviewItem[] = employees.map(emp => {
         const resolvedAssignment = resolveEmployeeAssignment(emp.assignments, windowStart, windowEnd);
         const posto = resolvedAssignment?.posto;
+        const effectiveWorkload = emp.workload > 0 ? emp.workload : (posto?.requiredWorkload || 220);
+        const dailyShiftMinutes = getNetShiftMinutesForDate(posto, effectiveWorkload);
+        const dailyShiftHours = Math.round((dailyShiftMinutes / 60) * 100) / 100;
 
         // Resolução sistêmica da empresa: prioriza o cliente do posto alocado (ex: EMPRESA VIAÇÃO PENHA -> JVS FACILITIES)
         // se o funcionário estiver sem empresa cadastrada diretamente no perfil
@@ -316,6 +337,8 @@ export async function getPayrollPreview(year: number, month: number, targetEmplo
                     clientName,
                     hasInssRetention,
                     postoName,
+                    workload: effectiveWorkload,
+                    dailyShiftHours,
                     baseSalary: 0,
                     insalubridade: 0,
                     periculosidade: 0,
@@ -323,10 +346,12 @@ export async function getPayrollPreview(year: number, month: number, targetEmplo
                     outrosAdicionais: 0,
                     totalGrossSalary: 0,
                     faltasCount: 0,
+                    faltasHours: 0,
                     atestadosCount: 0,
                     occurrencesList: [],
                     faltaDeduction: 0,
                     dsrDeductionsCount: 0,
+                    dsrHours: 0,
                     dsrDeduction: 0,
                     vtBaseValue: 0,
                     vtNetValue: 0,
@@ -536,27 +561,46 @@ export async function getPayrollPreview(year: number, month: number, targetEmplo
         });
 
         // Occurrences list & count in payroll window
+        let totalFaltasMinutes = 0;
         const occurrencesList = filteredOccurrences.map(occ => {
             const d = new Date(occ.date);
             const dateStr = `${String(d.getUTCDate()).padStart(2, '0')}/${String(d.getUTCMonth() + 1).padStart(2, '0')}/${d.getUTCFullYear()}`;
+            const isFalta = occ.type === "FALTA" || occ.type === "FALTA_INJUSTIFICADA";
+            const occMinutes = isFalta ? getOccurrenceAbsenceMinutes(occ, posto, effectiveWorkload) : 0;
+            if (isFalta) {
+                totalFaltasMinutes += occMinutes;
+            }
             return {
                 id: occ.id,
                 date: dateStr,
                 type: occ.type === "ATESTADO" ? "Atestado Médico" : (occ.type === "FALTA_INJUSTIFICADA" ? "Falta Injustificada" : "Falta"),
                 notes: occ.description || occ.title || undefined,
-                rawType: occ.type
+                rawType: occ.type,
+                hours: isFalta ? Math.round((occMinutes / 60) * 100) / 100 : undefined
             };
         });
         const faltasCount = occurrencesList.filter(o => o.rawType === "FALTA" || o.rawType === "FALTA_INJUSTIFICADA").length;
+        const faltasHours = Math.round((totalFaltasMinutes / 60) * 10000) / 10000;
         const atestadosCount = occurrencesList.filter(o => o.rawType === "ATESTADO").length;
 
-        // DSR Deduction: count of unique weeks with at least one FALTA / FALTA_INJUSTIFICADA
+        // DSR Deduction conforme CLT (Lei nº 605/49 Art. 6º & Decreto nº 27.048/49 Art. 11 § 4º):
+        // Semana oficial Segunda a Domingo + perda de feriados da semana quando houver falta injustificada
         const faltaDates = filteredOccurrences
             .filter(occ => occ.type === "FALTA" || occ.type === "FALTA_INJUSTIFICADA")
             .map(occ => new Date(occ.date));
-        const dsrDeductionsCount = getUniqueWeeksCount(faltaDates);
+        const dsrDeductionsCount = getCltDsrLostCount(faltaDates, {
+            schedule: posto?.schedule,
+            extraHolidayDates,
+            windowStart,
+            windowEnd
+        });
 
-        // Absence and DSR deductions based on full fixed salary + additionals / 30
+        // Horas de DSR perdido conforme CLT: cada DSR equivale a 1/30 da carga horária mensal contratual (ex: 220h/30 = 7h20; 180h/30 = 6h00)
+        const dailyContractMinutes = Math.round((effectiveWorkload / 30) * 60);
+        const totalDsrMinutes = dsrDeductionsCount * dailyContractMinutes;
+        const dsrHours = Math.round((totalDsrMinutes / 60) * 10000) / 10000;
+
+        // Absence and DSR deductions based on full fixed salary + additionals / 30 (ou valor-hora contratual * horas)
         const fullFixedSalary = initialSalary + initialInsalubridade + initialPericulosidade + initialGratificacao;
         const dailyRate = fullFixedSalary / 30;
         const faltaDeduction = Math.round((dailyRate * faltasCount) * 100) / 100;
@@ -796,6 +840,8 @@ export async function getPayrollPreview(year: number, month: number, targetEmplo
             clientName,
             hasInssRetention,
             postoName,
+            workload: effectiveWorkload,
+            dailyShiftHours,
             baseSalary: finalBaseSalary,
             insalubridade: finalInsalubridade,
             periculosidade: finalPericulosidade,
@@ -803,10 +849,12 @@ export async function getPayrollPreview(year: number, month: number, targetEmplo
             outrosAdicionais: finalOutrosAdicionais,
             totalGrossSalary: finalTotalGrossSalary,
             faltasCount,
+            faltasHours,
             atestadosCount,
             occurrencesList,
             faltaDeduction,
             dsrDeductionsCount,
+            dsrHours,
             dsrDeduction,
             vtBaseValue,
             vtNetValue,
