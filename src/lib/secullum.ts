@@ -454,6 +454,49 @@ export class SecullumApiClient {
     }
 
     /**
+     * Busca dados detalhados de um funcionário no Secullum (incluindo Horário e Departamento)
+     * por CPF ou ID numérico do Secullum.
+     */
+    async getFuncionarioDetalhado(params: { cpf?: string; secullumId?: number }): Promise<any | null> {
+        const headers = await this.getHeaders();
+        const cleanCpf = params.cpf ? params.cpf.replace(/\D/g, "") : "";
+
+        if (cleanCpf && cleanCpf.length >= 11) {
+            try {
+                const fRes = await fetch(`${this.baseUrl}/IntegracaoExterna/Funcionarios/Cpf?cpf=${cleanCpf}`, {
+                    headers,
+                    cache: "no-store",
+                });
+                if (fRes.ok) {
+                    const fData = await fRes.json();
+                    const func = Array.isArray(fData) ? fData[0] : fData;
+                    if (func?.Id) return func;
+                }
+            } catch (e) {
+                console.warn("[Secullum] Erro em getFuncionarioDetalhado por CPF:", e);
+            }
+        }
+
+        if (params.secullumId !== undefined && Number.isFinite(params.secullumId)) {
+            try {
+                const all = await this.getFuncionarios();
+                const found = (all as any[]).find((f) => Number(f.Id) === Number(params.secullumId));
+                if (found) {
+                    if (found.Cpf) {
+                        const byCpf = await this.getFuncionarioDetalhado({ cpf: String(found.Cpf) });
+                        if (byCpf) return byCpf;
+                    }
+                    return found;
+                }
+            } catch (e) {
+                console.warn("[Secullum] Erro em getFuncionarioDetalhado por ID:", e);
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Localiza o funcionário no Secullum por CPF, Folha ou Nome.
      * Útil quando o colaborador foi cadastrado no WFH com algum dígito trocado no CPF.
      */
