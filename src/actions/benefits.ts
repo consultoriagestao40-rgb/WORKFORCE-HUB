@@ -391,9 +391,12 @@ export async function markMultipleBenefitsAsPaid(data: {
 }
 
 // 4. Main Benefits Calculation Action
-export async function getBenefitsCalculation(year: number, month: number, targetEmployeeId?: string) {
-    const user = await getCurrentUser();
-    if (!user) return { items: [], config: null, currentUserId: null };
+export async function getBenefitsCalculation(year: number, month: number, targetEmployeeId?: string, bypassAuth = false) {
+    let user: { id: string } | null = null;
+    if (!bypassAuth) {
+        user = await getCurrentUser();
+        if (!user) return { items: [], config: null, currentUserId: null };
+    }
 
     const config = await getBenefitsConfig();
 
@@ -985,5 +988,5 @@ export async function getBenefitsCalculation(year: number, month: number, target
         };
     });
 
-    return { items, config, currentUserId: user.id };
+    return { items, config, currentUserId: user?.id || null };
 }

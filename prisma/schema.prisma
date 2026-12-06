@@ -1851,3 +1851,20 @@ model BenefitTicketAttachment {
 
   @@index([ticketId])
 }
+
+model WhatsAppIncomingMessage {
+  id          String   @id @default(uuid())
+  messageId   String?  @unique
+  groupId     String?
+  groupName   String?
+  isGroup     Boolean  @default(false)
+  isFromMe    Boolean  @default(false)
+  senderPhone String
+  senderName  String?
+  messageType String   @default("TEXT")
+  text        String?
+  timestamp   DateTime @default(now())
+
+  @@index([groupId, timestamp])
+  @@index([timestamp])
+}

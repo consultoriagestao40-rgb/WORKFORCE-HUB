@@ -135,6 +135,52 @@ export async function POST(req: Request) {
                 return NextResponse.json({ status: "duplicate_group_message_ignored" });
             }
 
+            // Persistir mensagem recebida de grupo para consulta via API interna (/api/agent/whatsapp-messages)
+            try {
+                const rawTs = body.momment ?? body.timestamp ?? body.messageTimestamp;
+                let msgDate = new Date();
+                if (typeof rawTs === "number" && rawTs > 0) {
+                    msgDate = new Date(rawTs > 1e12 ? rawTs : rawTs * 1000);
+                }
+                const normalizedGroupId = groupPhone.replace(/@g\.us$/i, "-group");
+                const groupNameVal = (body.groupName || body.chatName || null) ? String(body.groupName || body.chatName) : null;
+
+                if (msgId) {
+                    await prisma.whatsAppIncomingMessage.upsert({
+                        where: { messageId: String(msgId) },
+                        update: {},
+                        create: {
+                            messageId: String(msgId),
+                            groupId: normalizedGroupId,
+                            groupName: groupNameVal,
+                            isGroup: true,
+                            isFromMe,
+                            senderPhone: participantPhone || normalizedGroupId,
+                            senderName: participantName || null,
+                            messageType: messageType || "TEXT",
+                            text: content || null,
+                            timestamp: msgDate
+                        }
+                    });
+                } else if (content) {
+                    await prisma.whatsAppIncomingMessage.create({
+                        data: {
+                            groupId: normalizedGroupId,
+                            groupName: groupNameVal,
+                            isGroup: true,
+                            isFromMe,
+                            senderPhone: participantPhone || normalizedGroupId,
+                            senderName: participantName || null,
+                            messageType: messageType || "TEXT",
+                            text: content,
+                            timestamp: msgDate
+                        }
+                    });
+                }
+            } catch (logErr: any) {
+                console.warn("[Z-API] Non-fatal error saving WhatsAppIncomingMessage:", logErr?.message);
+            }
+
             // 1. Respostas de Ajuste de Ponto: somente no grupo "Ajuste de ponto" ou com código #AJ explícito.
             //    Mensagens do próprio bot NUNCA são processadas aqui (evita loops infinitos).
             const isAjusteDePontoGroup = groupPhone.includes("120363412937009664");

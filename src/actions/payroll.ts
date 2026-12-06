@@ -124,9 +124,12 @@ export interface PayrollPreviewItem {
 }
 
 
-export async function getPayrollPreview(year: number, month: number, targetEmployeeId?: string) {
-    const user = await getCurrentUser();
-    if (!user) return { items: [], currentUserId: null };
+export async function getPayrollPreview(year: number, month: number, targetEmployeeId?: string, bypassAuth = false) {
+    let user: { id: string } | null = null;
+    if (!bypassAuth) {
+        user = await getCurrentUser();
+        if (!user) return { items: [], currentUserId: null };
+    }
 
     // Occurrences window: 26 of (month-1) to 25 of (month)
     let startMonth = month - 1;
@@ -237,7 +240,7 @@ export async function getPayrollPreview(year: number, month: number, targetEmplo
             where: quarterlyWhere,
             select: { employeeId: true }
         }),
-        getBenefitsCalculation(year, month, targetEmployeeId).catch(err => {
+        getBenefitsCalculation(year, month, targetEmployeeId, bypassAuth).catch(err => {
             console.error("Erro ao obter cálculo de benefícios para a folha:", err);
             return { items: [], config: null, currentUserId: null };
         }),
@@ -914,7 +917,7 @@ export async function getPayrollPreview(year: number, month: number, targetEmplo
         };
     });
 
-    return { items, currentUserId: user.id };
+    return { items, currentUserId: user?.id || null };
 }
 
 function calculateINSS(inssBase: number): number {
