@@ -32,7 +32,7 @@ import {
 } from "lucide-react";
 import { format } from "date-fns";
 import { ptBR } from "date-fns/locale";
-import { processApprovalDecision, deleteApprovalRequests, rejectDeleteRequest, concludeRhExecution } from "@/actions/approvals";
+import { processApprovalDecision, deleteApprovalRequests, rejectDeleteRequest, concludeRhExecution, markApprovalRequestsCompleted } from "@/actions/approvals";
 import { ACCOUNTING_STATUS_META, isAccountingCompleted } from "@/lib/dismissal-accounting-constants";
 
 // Tipos aprovados que dependem de execução manual do RH/DP (incluindo desligamento após aprovação N2)
@@ -162,6 +162,7 @@ export function ApprovalsHub({
     const [metrics, setMetrics] = useState(initialMetrics);
     const [selectedTab, setSelectedTab] = useState<string>(initialTab);
     const [rhNote, setRhNote] = useState("");
+    const [completionNote, setCompletionNote] = useState("");
     const rhWaitingCount = requests.filter(r => getRhState(r) === "WAITING").length;
     const completedCount = requests.filter(r => isAgentCompleted(r)).length;
     const approvedInProgressCount = requests.filter(r => r.status === "APROVADO" && !isAgentCompleted(r)).length;
@@ -377,6 +378,41 @@ export function ApprovalsHub({
             );
         }
         return getStatusBadge(req.status, req.n1Decision);
+    };
+
+    const handleMarkCompleted = (ids: string[], note?: string) => {
+        if (!ids.length) return;
+        startTransition(async () => {
+            const res = await markApprovalRequestsCompleted(ids, note);
+            if (res.success && res.updatedWorkflows) {
+                toast.success(
+                    ids.length === 1
+                        ? "Processo baixado para Concluídos!"
+                        : `${res.count} processos baixados para Concluídos!`
+                );
+                const wfMap = res.updatedWorkflows as Record<string, any>;
+                setRequests(prev =>
+                    prev.map(item =>
+                        wfMap[item.id]
+                            ? {
+                                  ...item,
+                                  executionPayload: {
+                                      ...(item.executionPayload || {}),
+                                      agentWorkflow: wfMap[item.id],
+                                  },
+                              }
+                            : item
+                    )
+                );
+                setSelectedIds(prev => prev.filter(id => !wfMap[id]));
+                setCompletionNote("");
+                if (detailsModal.request && wfMap[detailsModal.request.id]) {
+                    setDetailsModal({ isOpen: false, request: null, decisionFeedback: "" });
+                }
+            } else {
+                toast.error((res as any).error || "Erro ao concluir solicitação.");
+            }
+        });
     };
 
     const handleToggleSelect = (id: string) => {
@@ -839,6 +875,23 @@ export function ApprovalsHub({
                         >
                             Desmarcar
                         </button>
+                        {(() => {
+                            const completableIds = selectedIds.filter(id => {
+                                const r = requests.find(x => x.id === id);
+                                return r && r.status === "APROVADO" && !isAgentCompleted(r);
+                            });
+                            if (completableIds.length === 0) return null;
+                            return (
+                                <button
+                                    onClick={() => handleMarkCompleted(completableIds)}
+                                    disabled={isPending}
+                                    className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white shadow-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                                >
+                                    <BadgeCheck className="w-3.5 h-3.5" />
+                                    Concluir ({completableIds.length})
+                                </button>
+                            );
+                        })()}
                         <button
                             onClick={() => handleOpenDeleteModal(selectedIds)}
                             className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer"
@@ -946,6 +999,17 @@ export function ApprovalsHub({
                                             {/* 6. Ações */}
                                             <td className="px-4 py-3 text-center" onClick={(e) => e.stopPropagation()}>
                                                 <div className="flex items-center justify-center gap-1.5">
+                                                    {req.status === "APROVADO" && !isAgentCompleted(req) && (
+                                                        <button
+                                                            onClick={() => handleMarkCompleted([req.id])}
+                                                            disabled={isPending}
+                                                            title="Baixar como Concluído / Pago"
+                                                            className="px-2.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs inline-flex items-center gap-1 transition-colors shadow-xs cursor-pointer disabled:opacity-50"
+                                                        >
+                                                            <BadgeCheck className="w-3.5 h-3.5" />
+                                                            Concluir
+                                                        </button>
+                                                    )}
                                                     <button
                                                         onClick={() => setDetailsModal({ isOpen: true, request: req, decisionFeedback: "" })}
                                                         className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs inline-flex items-center gap-1.5 transition-colors border border-slate-200/80 cursor-pointer"
@@ -1620,7 +1684,33 @@ export function ApprovalsHub({
                                     </div>
                                 )}
 
+                                {/* Observação opcional para baixar como Concluído / Pago */}
+                                {detailsModal.request.status === "APROVADO" && !isAgentCompleted(detailsModal.request) && getRhState(detailsModal.request) !== "WAITING" && (
+                                    <div className="space-y-2 pt-2 border-t border-slate-100">
+                                        <label className="text-xs font-bold text-slate-700">
+                                            Observação da baixa / pagamento (opcional):
+                                        </label>
+                                        <Textarea
+                                            value={completionNote}
+                                            onChange={(e) => setCompletionNote(e.target.value)}
+                                            placeholder="Ex: Pago via PIX / Lançado e quitado no Conta Azul."
+                                            className="text-xs resize-none h-16 border-slate-200"
+                                        />
+                                    </div>
+                                )}
+
                                 {/* Campo de Parecer para Deliberar */}
+                                {detailsModal.request.status === "APROVADO" && !isAgentCompleted(detailsModal.request) && getRhState(detailsModal.request) !== "WAITING" && (
+                                    <Button
+                                        onClick={() => handleMarkCompleted([detailsModal.request!.id], completionNote)}
+                                        disabled={isPending}
+                                        className="text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white shadow-xs cursor-pointer inline-flex items-center gap-1.5"
+                                    >
+                                        <BadgeCheck className="w-4 h-4" />
+                                        Marcar como Concluído / Pago
+                                    </Button>
+                                )}
+
                                 {(detailsModal.request.status === "PENDENTE_N1" || detailsModal.request.status === "PENDENTE_N2") && detailsModal.request.n1Decision !== "SOLICITADA_EXCLUSAO" && (
                                     <div className="space-y-2 pt-2 border-t border-slate-100">
                                         <label className="text-xs font-bold text-slate-700">
@@ -1682,6 +1772,17 @@ export function ApprovalsHub({
                                             )}
                                         </Button>
                                     </div>
+                                )}
+
+                                {detailsModal.request.status === "APROVADO" && !isAgentCompleted(detailsModal.request) && getRhState(detailsModal.request) !== "WAITING" && (
+                                    <Button
+                                        onClick={() => handleMarkCompleted([detailsModal.request!.id], completionNote)}
+                                        disabled={isPending}
+                                        className="text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white shadow-xs cursor-pointer inline-flex items-center gap-1.5"
+                                    >
+                                        <BadgeCheck className="w-4 h-4" />
+                                        Marcar como Concluído / Pago
+                                    </Button>
                                 )}
 
                                 {(detailsModal.request.status === "PENDENTE_N1" || detailsModal.request.status === "PENDENTE_N2") && detailsModal.request.n1Decision !== "SOLICITADA_EXCLUSAO" && (

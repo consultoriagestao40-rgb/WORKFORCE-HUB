@@ -1466,3 +1466,135 @@ export async function concludeRhExecution(
         return { success: false, error: error.message || "Erro ao concluir solicitação." };
     }
 }
+
+/**
+ * Baixa manual (individual ou em lote) de processos da coluna "Aprovados" para "Concluídos"
+ * (ex.: após pagamento confirmado ou para encerrar processos já efetivados).
+ */
+export async function markApprovalRequestsCompleted(
+    requestIds: string[],
+    note?: string
+) {
+    try {
+        const user = await getCurrentUser();
+        if (!user) throw new Error("Não autorizado");
+
+        const ids = (requestIds || []).filter(Boolean);
+        if (ids.length === 0) {
+            return { success: false, error: "Nenhuma solicitação selecionada." };
+        }
+
+        const rows = await prisma.approvalRequest.findMany({
+            where: {
+                id: { in: ids },
+                status: ApprovalStatus.APROVADO,
+            },
+            select: {
+                id: true,
+                type: true,
+                title: true,
+                employeeId: true,
+                employeeName: true,
+                executionPayload: true,
+            },
+        });
+
+        if (rows.length === 0) {
+            return { success: false, error: "Nenhuma solicitação aprovada encontrada para concluir." };
+        }
+
+        const nowIso = new Date().toISOString();
+        const cleanNote = (note || "").trim() || null;
+        const updatedMap: Record<string, any> = {};
+
+        for (const req of rows) {
+            const payload = ((req.executionPayload as Record<string, any>) || {});
+            const prevWf = payload.agentWorkflow || {};
+            const prevHistory = Array.isArray(prevWf.history) ? prevWf.history : [];
+
+            const historyEntry = {
+                status: "CONCLUIDO",
+                at: nowIso,
+                by: user.name || user.email || "Usuário",
+                ...(cleanNote ? { notes: cleanNote } : { notes: "Baixado manualmente como Concluído." }),
+            };
+
+            const updatedWf = {
+                ...prevWf,
+                accounting_status: "CONCLUIDO",
+                paid_at: prevWf.paid_at || nowIso,
+                completed_at: nowIso,
+                completed_by: user.name || user.email || "Usuário",
+                notes: cleanNote ?? prevWf.notes ?? null,
+                updated_at: nowIso,
+                updated_by: user.name || user.email || "Usuário",
+                history: [...prevHistory, historyEntry],
+            };
+
+            await prisma.approvalRequest.update({
+                where: { id: req.id },
+                data: {
+                    executionPayload: {
+                        ...payload,
+                        agentWorkflow: updatedWf,
+                    },
+                },
+            });
+
+            updatedMap[req.id] = updatedWf;
+
+            if (req.type === ApprovalType.DESLIGAMENTO && req.employeeId) {
+                const emp = await prisma.employee.findUnique({
+                    where: { id: req.employeeId },
+                    select: { id: true, extraFields: true },
+                });
+                if (emp) {
+                    const extra = (emp.extraFields as Record<string, any>) || {};
+                    const prevProc = extra.dismissalProcess || {};
+                    const prevAcc = prevProc.accounting || {};
+                    const prevAccHistory = Array.isArray(prevAcc.history) ? prevAcc.history : [];
+                    await prisma.employee.update({
+                        where: { id: emp.id },
+                        data: {
+                            extraFields: {
+                                ...extra,
+                                dismissalProcess: {
+                                    ...prevProc,
+                                    accounting: {
+                                        ...prevAcc,
+                                        accounting_status: "CONCLUIDO",
+                                        paid_at: prevAcc.paid_at || nowIso,
+                                        completed_at: nowIso,
+                                        updated_at: nowIso,
+                                        updated_by: user.name || user.email || "Usuário",
+                                        history: [...prevAccHistory, historyEntry],
+                                    },
+                                },
+                            },
+                        },
+                    });
+                }
+            }
+        }
+
+        await prisma.log.create({
+            data: {
+                action: "APPROVAL_MARKED_COMPLETED",
+                details: `${rows.length} solicitação(ões) baixada(s) para Concluídos por ${user.name}.${cleanNote ? ` Obs: ${cleanNote}` : ""}`,
+                userId: user.id,
+            },
+        });
+
+        revalidatePath("/admin/aprovacoes");
+        revalidatePath("/admin/dismissal-monitor");
+
+        return {
+            success: true,
+            count: rows.length,
+            updatedWorkflows: updatedMap,
+        };
+    } catch (error: any) {
+        console.error("[markApprovalRequestsCompleted] Erro:", error);
+        return { success: false, error: error.message || "Erro ao concluir solicitação(ões)." };
+    }
+}
