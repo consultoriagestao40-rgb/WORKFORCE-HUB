@@ -119,7 +119,41 @@ export async function saveDismissalAccountingAndAdvance(input: SaveDismissalAcco
             }
         });
 
+        // Sincroniza o card correspondente em /admin/aprovacoes (se houver solicitação de DESLIGAMENTO aprovada)
+        const latestApproval = await prisma.approvalRequest.findFirst({
+            where: {
+                employeeId: employee.id,
+                type: "DESLIGAMENTO",
+                status: "APROVADO"
+            },
+            orderBy: { createdAt: "desc" },
+            select: { id: true, executionPayload: true }
+        });
+
+        if (latestApproval) {
+            const payload = ((latestApproval.executionPayload as Record<string, any>) || {});
+            await prisma.approvalRequest.update({
+                where: { id: latestApproval.id },
+                data: {
+                    executionPayload: {
+                        ...payload,
+                        agentWorkflow: {
+                            ...(payload.agentWorkflow || {}),
+                            accounting_status: "PENDENTE_ENVIO",
+                            accounting_sent_at: updatedAccounting.accounting_sent_at,
+                            trct_net_amount: updatedAccounting.trct_net_amount,
+                            conta_azul_payable_id: updatedAccounting.conta_azul_payable_id,
+                            updated_at: nowIso,
+                            updated_by: user.name || user.email || "RH",
+                            history: updatedAccounting.history
+                        }
+                    }
+                }
+            });
+        }
+
         revalidatePath("/admin/dismissal-monitor");
+        revalidatePath("/admin/aprovacoes");
         return {
             success: true,
             accounting: updatedAccounting

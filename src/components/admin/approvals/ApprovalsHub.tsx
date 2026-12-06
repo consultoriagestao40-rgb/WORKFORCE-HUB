@@ -26,11 +26,14 @@ import {
     DollarSign,
     ChevronDown,
     ChevronUp,
-    MapPin
+    MapPin,
+    BadgeCheck,
+    Send
 } from "lucide-react";
 import { format } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { processApprovalDecision, deleteApprovalRequests, rejectDeleteRequest, concludeRhExecution } from "@/actions/approvals";
+import { ACCOUNTING_STATUS_META, isAccountingCompleted } from "@/lib/dismissal-accounting-constants";
 
 // Tipos aprovados que dependem de execução manual do RH/DP (incluindo desligamento após aprovação N2)
 const RH_MANUAL_TYPES = ["OUTROS", "AJUSTE_SALARIAL", "DESLIGAMENTO"];
@@ -39,6 +42,13 @@ const getRhState = (req: { status: string; type: string; executionPayload?: any 
     const c = req.executionPayload?.rhConclusion;
     if (!c) return "WAITING";
     return c.outcome === "NAO_EXECUTADO" ? "NOT_DONE" : "DONE";
+};
+
+const isAgentCompleted = (req: { status: string; executionPayload?: any }): boolean => {
+    if (req.status !== "APROVADO") return false;
+    const wf = req.executionPayload?.agentWorkflow;
+    if (!wf) return false;
+    return isAccountingCompleted(wf.accounting_status) || Boolean(wf.completed_at) || Boolean(wf.paid_at);
 };
 import { toast } from "sonner";
 import {
@@ -118,6 +128,7 @@ interface ApprovalsHubProps {
         pendingN1: number;
         pendingN2: number;
         approvedTotal: number;
+        completedTotal?: number;
         rejectedTotal: number;
         waitingRh?: number;
     };
@@ -152,6 +163,8 @@ export function ApprovalsHub({
     const [selectedTab, setSelectedTab] = useState<string>(initialTab);
     const [rhNote, setRhNote] = useState("");
     const rhWaitingCount = requests.filter(r => getRhState(r) === "WAITING").length;
+    const completedCount = requests.filter(r => isAgentCompleted(r)).length;
+    const approvedInProgressCount = requests.filter(r => r.status === "APROVADO" && !isAgentCompleted(r)).length;
     const [searchTerm, setSearchTerm] = useState("");
     const [selectedType, setSelectedType] = useState<string>("ALL");
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -192,7 +205,9 @@ export function ApprovalsHub({
         } else if (selectedTab === "RH_WAITING") {
             if (getRhState(req) !== "WAITING") return false;
         } else if (selectedTab === "APROVADO") {
-            if (req.status !== "APROVADO") return false;
+            if (req.status !== "APROVADO" || isAgentCompleted(req)) return false;
+        } else if (selectedTab === "CONCLUIDO") {
+            if (!isAgentCompleted(req)) return false;
         } else if (selectedTab === "REPROVADO") {
             if (req.status !== "REPROVADO") return false;
         }
@@ -317,6 +332,26 @@ export function ApprovalsHub({
     };
 
     const getRequestStatusBadge = (req: ApprovalRequestItem) => {
+        const wf = req.executionPayload?.agentWorkflow;
+        if (req.status === "APROVADO" && wf?.accounting_status) {
+            const meta = ACCOUNTING_STATUS_META[wf.accounting_status];
+            if (meta) {
+                const paidAt = wf.paid_at || wf.completed_at;
+                return (
+                    <div className="flex flex-col items-start gap-0.5">
+                        <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold border ${meta.bg} ${meta.text} ${meta.border}`}>
+                            {isAgentCompleted(req) ? <BadgeCheck className="w-3.5 h-3.5" /> : <Send className="w-3 h-3" />}
+                            {meta.label}
+                        </span>
+                        {isAgentCompleted(req) && paidAt && (
+                            <span className="text-[10px] font-semibold text-emerald-700 pl-1">
+                                Pago em {safeFmtDate(paidAt, "dd/MM/yyyy")}
+                            </span>
+                        )}
+                    </div>
+                );
+            }
+        }
         const rh = getRhState(req);
         if (rh === "WAITING") {
             return (
@@ -328,9 +363,9 @@ export function ApprovalsHub({
         }
         if (rh === "DONE") {
             return (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-600 text-white border border-emerald-600">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    Concluído
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-800 border border-emerald-300">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                    Aprovado (RH OK)
                 </span>
             );
         }
@@ -555,7 +590,7 @@ export function ApprovalsHub({
     return (
         <div className="space-y-6">
             {/* KPI Cards Limpos */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
                 <div 
                     onClick={() => setSelectedTab("PENDING_ALL")}
                     className={`p-3.5 rounded-xl border transition-all cursor-pointer bg-white shadow-xs ${
@@ -645,8 +680,24 @@ export function ApprovalsHub({
                         <span className="text-xs font-semibold text-slate-600">Aprovados</span>
                         <CheckCircle2 className="w-4 h-4 text-emerald-500" />
                     </div>
-                    <div className="text-2xl font-bold text-emerald-600 mt-1.5">{metrics.approvedTotal}</div>
-                    <p className="text-[11px] text-slate-400 mt-0.5">Liberados / Efetivados</p>
+                    <div className="text-2xl font-bold text-emerald-600 mt-1.5">{approvedInProgressCount}</div>
+                    <p className="text-[11px] text-slate-400 mt-0.5">Contab. / Conta Azul</p>
+                </div>
+
+                <div 
+                    onClick={() => setSelectedTab("CONCLUIDO")}
+                    className={`p-3.5 rounded-xl border transition-all cursor-pointer bg-white shadow-xs ${
+                        selectedTab === "CONCLUIDO"
+                            ? "border-teal-500 ring-2 ring-teal-500/20 bg-teal-50/30" 
+                            : "border-slate-200 hover:border-slate-300"
+                    }`}
+                >
+                    <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-teal-800">Concluídos</span>
+                        <BadgeCheck className="w-4 h-4 text-teal-600" />
+                    </div>
+                    <div className="text-2xl font-bold text-teal-700 mt-1.5">{completedCount}</div>
+                    <p className="text-[11px] text-teal-700/80 font-medium mt-0.5">Pagos / Baixados</p>
                 </div>
 
                 <div 
@@ -739,7 +790,15 @@ export function ApprovalsHub({
                             selectedTab === "APROVADO" ? "bg-emerald-600 text-white shadow-xs" : "text-slate-600 hover:text-slate-900"
                         }`}
                     >
-                        Aprovadas
+                        Aprovadas ({approvedInProgressCount})
+                    </button>
+                    <button
+                        onClick={() => setSelectedTab("CONCLUIDO")}
+                        className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-all inline-flex items-center gap-1 ${
+                            selectedTab === "CONCLUIDO" ? "bg-teal-600 text-white shadow-xs font-bold" : "text-slate-600 hover:text-slate-900"
+                        }`}
+                    >
+                        Concluídas ({completedCount})
                     </button>
                     <button
                         onClick={() => setSelectedTab("REPROVADO")}
@@ -1470,6 +1529,79 @@ export function ApprovalsHub({
                                                 {detailsModal.request.status === "APROVADO" ? (detailsModal.request.appliedAt ? safeFmtDate(detailsModal.request.appliedAt) : "Liberado Agora") : "-"}
                                             </span>
                                         </div>
+
+                                        {/* 5. Contabilidade / Conta Azul / Pagamento (Agente IA) */}
+                                        {detailsModal.request.status === "APROVADO" && (
+                                            (() => {
+                                                const wf = detailsModal.request.executionPayload?.agentWorkflow;
+                                                const completed = isAgentCompleted(detailsModal.request);
+                                                const meta = wf?.accounting_status ? ACCOUNTING_STATUS_META[wf.accounting_status] : null;
+                                                return (
+                                                    <div className={`p-3 rounded-xl border flex flex-col gap-2 ${completed ? "border-teal-300 bg-teal-50/40" : "border-slate-200 bg-white"}`}>
+                                                        <div className="flex items-center justify-between gap-2">
+                                                            <div className="flex items-center gap-2.5">
+                                                                <div className={`w-6 h-6 rounded-full flex items-center justify-center font-bold text-[10px] border ${
+                                                                    completed
+                                                                        ? "bg-teal-600 text-white border-teal-600"
+                                                                        : wf?.accounting_status
+                                                                        ? "bg-blue-50 text-blue-700 border-blue-200"
+                                                                        : "bg-slate-100 text-slate-400 border-slate-200"
+                                                                }`}>
+                                                                    5
+                                                                </div>
+                                                                <div>
+                                                                    <span className="font-bold text-slate-800 text-xs block">
+                                                                        Contabilidade → Conta Azul → Pagamento (Agente IA)
+                                                                    </span>
+                                                                    <span className="text-[11px] text-slate-500">
+                                                                        {completed ? (
+                                                                            <span className="text-teal-700 font-bold">
+                                                                                Processo pago e baixado como Concluído{wf?.completed_by ? ` por ${wf.completed_by}` : ""}.
+                                                                            </span>
+                                                                        ) : meta ? (
+                                                                            <span className="text-indigo-700 font-semibold">
+                                                                                Etapa atual: {meta.label}
+                                                                            </span>
+                                                                        ) : (
+                                                                            <span>Aguardando o Agente IA coletar os dados e enviar para a Contabilidade.</span>
+                                                                        )}
+                                                                    </span>
+                                                                </div>
+                                                            </div>
+                                                            <span className="text-[11px] font-semibold text-slate-500 shrink-0">
+                                                                {wf?.paid_at
+                                                                    ? `Pago: ${safeFmtDate(wf.paid_at, "dd/MM/yyyy")}`
+                                                                    : wf?.completed_at
+                                                                    ? safeFmtDate(wf.completed_at, "dd/MM/yyyy HH:mm")
+                                                                    : wf?.updated_at
+                                                                    ? safeFmtDate(wf.updated_at, "dd/MM/yyyy HH:mm")
+                                                                    : "-"}
+                                                            </span>
+                                                        </div>
+
+                                                        {wf && (
+                                                            <div className="pl-8 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-600">
+                                                                {wf.accounting_sent_at && (
+                                                                    <span><strong>Enviado Contab.:</strong> {safeFmtDate(wf.accounting_sent_at, "dd/MM/yyyy HH:mm")}</span>
+                                                                )}
+                                                                {wf.trct_net_amount !== null && wf.trct_net_amount !== undefined && (
+                                                                    <span>
+                                                                        <strong>Valor Líquido:</strong> R${" "}
+                                                                        {Number(wf.trct_net_amount).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                                    </span>
+                                                                )}
+                                                                {wf.conta_azul_payable_id && (
+                                                                    <span><strong>Conta Azul ID:</strong> <code>{wf.conta_azul_payable_id}</code></span>
+                                                                )}
+                                                                {wf.notes && (
+                                                                    <span className="w-full text-slate-500"><strong>Obs.:</strong> {wf.notes}</span>
+                                                                )}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })()
+                                        )}
                                     </div>
                                 </div>
 

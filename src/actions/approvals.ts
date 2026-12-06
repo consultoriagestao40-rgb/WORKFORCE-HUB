@@ -118,7 +118,7 @@ export async function getApprovalMetrics() {
         totalPending,
         pendingN1,
         pendingN2,
-        approvedTotal,
+        allApproved,
         rejectedTotal,
         allApprovedRhTypes
     ] = await Promise.all([
@@ -131,8 +131,9 @@ export async function getApprovalMetrics() {
         prisma.approvalRequest.count({
             where: { status: ApprovalStatus.PENDENTE_N2 }
         }),
-        prisma.approvalRequest.count({
-            where: { status: ApprovalStatus.APROVADO }
+        prisma.approvalRequest.findMany({
+            where: { status: ApprovalStatus.APROVADO },
+            select: { id: true, executionPayload: true }
         }),
         prisma.approvalRequest.count({
             where: { status: ApprovalStatus.REPROVADO }
@@ -146,6 +147,14 @@ export async function getApprovalMetrics() {
         })
     ]);
 
+    const completedTotal = allApproved.filter(r => {
+        const wf = ((r.executionPayload as any) || {}).agentWorkflow;
+        const st = String(wf?.accounting_status || "").toUpperCase();
+        return st === "PAGO" || st === "CONCLUIDO" || Boolean(wf?.completed_at) || Boolean(wf?.paid_at);
+    }).length;
+
+    const approvedTotal = Math.max(0, allApproved.length - completedTotal);
+
     const waitingRh = allApprovedRhTypes.filter(r => {
         const payload = (r.executionPayload as any) || {};
         return !payload.rhConclusion;
@@ -156,6 +165,7 @@ export async function getApprovalMetrics() {
         pendingN1,
         pendingN2,
         approvedTotal,
+        completedTotal,
         rejectedTotal,
         waitingRh
     };

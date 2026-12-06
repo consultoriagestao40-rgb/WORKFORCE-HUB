@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { verifyAgentApiKey } from "@/lib/agent-auth";
 import {
     AGENT_UPDATABLE_ACCOUNTING_STATUSES,
+    isAccountingCompleted,
     type AgentUpdatableAccountingStatus,
 } from "@/lib/dismissal-accounting-constants";
 
@@ -88,6 +89,13 @@ export async function POST(
                 ? (body.conta_azul_payable_id ? String(body.conta_azul_payable_id).trim() : null)
                 : (prevAcc.conta_azul_payable_id || null);
 
+        const completedNow = isAccountingCompleted(nextStatus);
+        const paidAt =
+            body.paid_at !== undefined
+                ? (body.paid_at ? String(body.paid_at) : null)
+                : (completedNow ? (prevAcc.paid_at || nowIso) : (prevAcc.paid_at || null));
+        const completedAt = completedNow ? (prevAcc.completed_at || nowIso) : (prevAcc.completed_at || null);
+
         const notes = typeof body.notes === "string" && body.notes.trim() ? body.notes.trim() : null;
 
         const historyEntry = {
@@ -97,6 +105,7 @@ export async function POST(
             ...(notes ? { notes } : {}),
             ...(trctNetAmount !== null && body.trct_net_amount !== undefined ? { trct_net_amount: trctNetAmount } : {}),
             ...(contaAzulPayableId && body.conta_azul_payable_id !== undefined ? { conta_azul_payable_id: contaAzulPayableId } : {}),
+            ...(paidAt && completedNow ? { paid_at: paidAt } : {}),
         };
 
         const updatedAccounting = {
@@ -105,6 +114,8 @@ export async function POST(
             accounting_sent_at: accountingSentAt,
             trct_net_amount: trctNetAmount,
             conta_azul_payable_id: contaAzulPayableId,
+            paid_at: paidAt,
+            completed_at: completedAt,
             updated_at: nowIso,
             updated_by: "Agente IA RH/DP",
             history: [...prevHistory, historyEntry],
@@ -123,10 +134,50 @@ export async function POST(
             },
         });
 
+        // Sincroniza o card correspondente no Menu de Aprovações (/admin/aprovacoes)
+        const latestApproval = await prisma.approvalRequest.findFirst({
+            where: {
+                employeeId: employee.id,
+                type: "DESLIGAMENTO",
+                status: "APROVADO",
+            },
+            orderBy: { createdAt: "desc" },
+            select: { id: true, executionPayload: true },
+        });
+
+        if (latestApproval) {
+            const payload = (latestApproval.executionPayload as Record<string, any>) || {};
+            const prevWf = payload.agentWorkflow || {};
+            const prevWfHistory = Array.isArray(prevWf.history) ? prevWf.history : [];
+            await prisma.approvalRequest.update({
+                where: { id: latestApproval.id },
+                data: {
+                    executionPayload: {
+                        ...payload,
+                        agentWorkflow: {
+                            ...prevWf,
+                            accounting_status: nextStatus,
+                            accounting_sent_at: accountingSentAt,
+                            trct_net_amount: trctNetAmount,
+                            conta_azul_payable_id: contaAzulPayableId,
+                            paid_at: paidAt,
+                            completed_at: completedAt,
+                            completed_by: completedNow ? "Agente IA RH/DP" : (prevWf.completed_by || null),
+                            notes: notes ?? prevWf.notes ?? null,
+                            updated_at: nowIso,
+                            updated_by: "Agente IA RH/DP",
+                            history: [...prevWfHistory, historyEntry],
+                        },
+                    },
+                },
+            });
+        }
+
         const logParts = [
             `[Agente IA] Status contabilidade de ${employee.name} atualizado para ${nextStatus}`,
             trctNetAmount !== null ? `TRCT líquido: R$ ${trctNetAmount.toFixed(2)}` : null,
             contaAzulPayableId ? `Conta Azul ID: ${contaAzulPayableId}` : null,
+            paidAt && completedNow ? `Pago em: ${paidAt}` : null,
             notes ? `Obs: ${notes}` : null,
         ].filter(Boolean);
 
@@ -147,6 +198,9 @@ export async function POST(
             accounting_sent_at: updatedAccounting.accounting_sent_at,
             trct_net_amount: updatedAccounting.trct_net_amount,
             conta_azul_payable_id: updatedAccounting.conta_azul_payable_id,
+            paid_at: updatedAccounting.paid_at,
+            completed_at: updatedAccounting.completed_at,
+            moved_to_completed: completedNow,
             updated_at: updatedAccounting.updated_at,
             history_count: updatedAccounting.history.length,
         });
