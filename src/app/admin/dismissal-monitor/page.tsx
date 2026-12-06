@@ -36,6 +36,7 @@ async function getDismissalProcessData(companyId?: string, search?: string) {
         select: {
             id: true,
             name: true,
+            cpf: true,
             admissionDate: true,
             probationStatus: true,
             company: { select: { name: true } },
@@ -316,6 +317,14 @@ async function getDismissalProcessData(companyId?: string, search?: string) {
             }
         }
 
+        const defaultPixKey =
+            proc.accounting?.chave_pix_colaborador ||
+            extra.chavePix ||
+            extra.pix ||
+            extra.pixKey ||
+            extra.dadosBancarios ||
+            "";
+
         return {
             ...emp,
             type,
@@ -334,6 +343,7 @@ async function getDismissalProcessData(companyId?: string, search?: string) {
             daysElapsed,
             alerts,
             dismissalProcess: proc,
+            defaultPixKey,
             createdByName,
             createdAt
         };

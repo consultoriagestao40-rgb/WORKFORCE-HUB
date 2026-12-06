@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import Link from "next/navigation";
 import { format, differenceInDays, startOfDay } from "date-fns";
 import {
@@ -18,10 +18,14 @@ import {
     ArrowRight,
     ExternalLink,
     AlertCircle,
-    CheckCircle2
+    CheckCircle2,
+    Lock,
+    Calculator,
+    History
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import {
     Dialog,
@@ -41,10 +45,17 @@ import { ResignationLetterDownloadButton } from "@/components/admin/ResignationL
 import { TelegramRegisterButton } from "@/components/admin/TelegramRegisterButton";
 import { InitiateDismissalDialog } from "@/components/admin/InitiateDismissalDialog";
 import { finalizeDismissal, cancelDismissalProcess, moveEmployeeToRotativo } from "@/app/actions";
+import { saveDismissalAccountingAndAdvance } from "@/actions/dismissal-accounting";
+import {
+    MOTIVOS_DESLIGAMENTO,
+    TIPOS_AVISO,
+    ACCOUNTING_STATUS_META
+} from "@/lib/dismissal-accounting-constants";
 
 export interface DismissalMonitorEmployee {
     id: string;
     name: string;
+    cpf?: string | null;
     phone?: string | null;
     admissionDate: any;
     role: { id: string; name: string };
@@ -64,6 +75,7 @@ export interface DismissalMonitorEmployee {
     statusBadge: string;
     daysElapsed: number;
     dismissalProcess?: any;
+    defaultPixKey?: string;
     createdByName?: string | null;
     createdAt?: any;
     assignments?: any[];
@@ -136,6 +148,57 @@ function safeFormatDate(d: any, pattern: string = "dd/MM/yyyy"): string {
     }
 }
 
+function toIsoDateInput(d: any): string {
+    if (!d) return "";
+    if (typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d)) return d;
+    try {
+        const dateObj = typeof d === "string" ? new Date(d) : d;
+        if (isNaN(dateObj.getTime())) return "";
+        return format(dateObj, "yyyy-MM-dd");
+    } catch {
+        return "";
+    }
+}
+
+function addCalendarDaysIso(isoDate: string, days: number): string {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return "";
+    const [y, m, d] = isoDate.split("-").map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d + days));
+    return dt.toISOString().slice(0, 10);
+}
+
+function inferDefaultMotivo(emp: DismissalMonitorEmployee): string {
+    const saved = emp.dismissalProcess?.accounting?.motivo_desligamento;
+    if (saved) return saved;
+    const sub = emp.dismissalProcess?.dismissalSubType || "";
+    const t = (emp.type || "").toLowerCase();
+    if (sub === "DISPENSA_COM_AVISO" || sub === "DISPENSA_SEM_AVISO") return "Dispensa sem justa causa";
+    if (sub === "PEDIDO_COM_AVISO" || sub === "PEDIDO_SEM_AVISO") return "Pedido de demissão";
+    if (sub === "TERMINO_EXP_PRAZO_EMPRESA" || sub === "TERMINO_EXP_PRAZO_COLABORADOR") return "Término de experiência";
+    if (sub === "TERMINO_EXP_ANTECIPADO_EMPRESA" || sub === "TERMINO_EXP_ANTECIPADO_COLABORADOR") return "Antecipação de experiência";
+    if (sub === "ABANDONO" || t.includes("justa causa") || t.includes("abandono")) return "Justa causa";
+    if (t.includes("pedido")) return "Pedido de demissão";
+    if (t.includes("antecipada")) return "Antecipação de experiência";
+    if (t.includes("experiência") || t.includes("experiencia")) return "Término de experiência";
+    if (t.includes("acordo")) return "Acordo";
+    if (t.includes("dispensa")) return "Dispensa sem justa causa";
+    return "";
+}
+
+function inferDefaultTipoAviso(emp: DismissalMonitorEmployee): string {
+    const saved = emp.dismissalProcess?.accounting?.tipo_aviso;
+    if (saved) return saved;
+    const sub = emp.dismissalProcess?.dismissalSubType || "";
+    const t = (emp.type || "").toLowerCase();
+    if (sub === "DISPENSA_SEM_AVISO" || t.includes("indenizado")) return "Indenizado";
+    if (sub === "DISPENSA_COM_AVISO" || sub === "PEDIDO_COM_AVISO" || t.includes("trabalhado")) return "Trabalhado";
+    if (sub === "PEDIDO_SEM_AVISO" || t.includes("dispensa de aviso")) return "Descontado/Não cumprido";
+    if (sub.startsWith("TERMINO_EXP") || sub === "ABANDONO" || t.includes("experiência") || t.includes("experiencia") || t.includes("abandono")) {
+        return "Não se aplica";
+    }
+    return "";
+}
+
 export function DismissalMonitorTable({ 
     employees, 
     completedEmployees = [], 
@@ -148,6 +211,121 @@ export function DismissalMonitorTable({
     // Modal de Finalizar Desligamento com Notas
     const [finalizeDialogOpen, setFinalizeDialogOpen] = useState(false);
     const [finalizeNotes, setFinalizeNotes] = useState("");
+
+    // Dados obrigatórios para Contabilidade (Trava para avançar)
+    const [motivoDesligamento, setMotivoDesligamento] = useState("");
+    const [tipoAviso, setTipoAviso] = useState("");
+    const [ultimoDiaTrabalhado, setUltimoDiaTrabalhado] = useState("");
+    const [dataLimitePagamento, setDataLimitePagamento] = useState("");
+    const [descontoVa, setDescontoVa] = useState("");
+    const [descontoVt, setDescontoVt] = useState("");
+    const [semOutrosEventos, setSemOutrosEventos] = useState(false);
+    const [outrosEventosContabilidade, setOutrosEventosContabilidade] = useState("");
+    const [chavePixColaborador, setChavePixColaborador] = useState("");
+    const [savingAccounting, setSavingAccounting] = useState(false);
+
+    useEffect(() => {
+        if (!selectedEmployee) return;
+        const acc = selectedEmployee.dismissalProcess?.accounting || {};
+        const initUltimoDia = acc.ultimo_dia_trabalhado || toIsoDateInput(selectedEmployee.lastWorkingDay);
+        const initLimite = acc.data_limite_pagamento || (initUltimoDia ? addCalendarDaysIso(initUltimoDia, 10) : toIsoDateInput(selectedEmployee.paymentDeadline));
+
+        setMotivoDesligamento(inferDefaultMotivo(selectedEmployee));
+        setTipoAviso(inferDefaultTipoAviso(selectedEmployee));
+        setUltimoDiaTrabalhado(initUltimoDia);
+        setDataLimitePagamento(initLimite);
+        setDescontoVa(acc.desconto_va !== undefined && acc.desconto_va !== null ? String(acc.desconto_va) : "");
+        setDescontoVt(acc.desconto_vt !== undefined && acc.desconto_vt !== null ? String(acc.desconto_vt) : "");
+        setSemOutrosEventos(Boolean(acc.sem_outros_eventos));
+        setOutrosEventosContabilidade(
+            acc.sem_outros_eventos ? "" : (acc.outros_eventos_contabilidade || "")
+        );
+        setChavePixColaborador(acc.chave_pix_colaborador || selectedEmployee.defaultPixKey || "");
+    }, [selectedEmployee?.id]);
+
+    const handleUltimoDiaChange = (newDate: string) => {
+        setUltimoDiaTrabalhado(newDate);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(newDate)) {
+            setDataLimitePagamento(addCalendarDaysIso(newDate, 10));
+        }
+    };
+
+    const missingAccountingFields = useMemo(() => {
+        const missing: string[] = [];
+        if (!motivoDesligamento.trim()) missing.push("Motivo do desligamento");
+        if (!tipoAviso.trim()) missing.push("Tipo de aviso");
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(ultimoDiaTrabalhado)) missing.push("Último dia trabalhado");
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dataLimitePagamento)) missing.push("Data limite de pagamento");
+        if (descontoVa.trim() === "" || Number.isNaN(Number(descontoVa)) || Number(descontoVa) < 0) {
+            missing.push("Desconto VA (R$)");
+        }
+        if (descontoVt.trim() === "" || Number.isNaN(Number(descontoVt)) || Number(descontoVt) < 0) {
+            missing.push("Desconto VT (R$)");
+        }
+        if (!semOutrosEventos && !outrosEventosContabilidade.trim()) {
+            missing.push("Outros eventos (ou marcar 'Sem outros eventos')");
+        }
+        if (!chavePixColaborador.trim()) {
+            missing.push("Chave PIX / dados bancários");
+        }
+        return missing;
+    }, [
+        motivoDesligamento,
+        tipoAviso,
+        ultimoDiaTrabalhado,
+        dataLimitePagamento,
+        descontoVa,
+        descontoVt,
+        semOutrosEventos,
+        outrosEventosContabilidade,
+        chavePixColaborador
+    ]);
+
+    const handleAdvanceToAccounting = async () => {
+        if (!selectedEmployee) return;
+        if (missingAccountingFields.length > 0) {
+            toast.error(`Preencha os campos obrigatórios: ${missingAccountingFields.join(", ")}.`);
+            return;
+        }
+        setSavingAccounting(true);
+        try {
+            const res = await saveDismissalAccountingAndAdvance({
+                employeeId: selectedEmployee.id,
+                motivo_desligamento: motivoDesligamento,
+                tipo_aviso: tipoAviso,
+                ultimo_dia_trabalhado: ultimoDiaTrabalhado,
+                data_limite_pagamento: dataLimitePagamento,
+                desconto_va: Number(descontoVa),
+                desconto_vt: Number(descontoVt),
+                sem_outros_eventos: semOutrosEventos,
+                outros_eventos_contabilidade: outrosEventosContabilidade,
+                chave_pix_colaborador: chavePixColaborador
+            });
+            if (!res.success) {
+                toast.error(res.error || "Erro ao avançar para Contabilidade.");
+                return;
+            }
+            toast.success("Card avançado para Contabilidade! Status: PENDENTE_ENVIO.");
+            setSelectedEmployee((prev) =>
+                prev
+                    ? {
+                          ...prev,
+                          lastWorkingDay: `${ultimoDiaTrabalhado}T12:00:00.000Z`,
+                          paymentDeadline: `${dataLimitePagamento}T12:00:00.000Z`,
+                          dismissalProcess: {
+                              ...(prev.dismissalProcess || {}),
+                              accounting: res.accounting
+                          }
+                      }
+                    : null
+            );
+            router.refresh();
+        } catch (e: any) {
+            toast.error(e?.message || "Erro de conexão ao salvar dados para Contabilidade.");
+        } finally {
+            setSavingAccounting(false);
+        }
+    };
 
     const todayStart = startOfDay(new Date());
 
@@ -332,20 +510,42 @@ export function DismissalMonitorTable({
 
                                         {/* 4. Processo */}
                                         <td className="px-4 py-3">
-                                            <span
-                                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border shadow-xs"
-                                                style={{
-                                                    backgroundColor: style.bg,
-                                                    color: style.color,
-                                                    borderColor: `${style.color}35`
-                                                }}
-                                            >
+                                            <div className="flex flex-col gap-1 items-start">
                                                 <span
-                                                    className="w-1.5 h-1.5 rounded-full shrink-0"
-                                                    style={{ backgroundColor: style.color }}
-                                                />
-                                                {emp.type}
-                                            </span>
+                                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border shadow-xs"
+                                                    style={{
+                                                        backgroundColor: style.bg,
+                                                        color: style.color,
+                                                        borderColor: `${style.color}35`
+                                                    }}
+                                                >
+                                                    <span
+                                                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                                                        style={{ backgroundColor: style.color }}
+                                                    />
+                                                    {emp.type}
+                                                </span>
+                                                {(() => {
+                                                    const accStatus = emp.dismissalProcess?.accounting?.accounting_status;
+                                                    const meta = accStatus ? ACCOUNTING_STATUS_META[accStatus] : null;
+                                                    if (meta) {
+                                                        return (
+                                                            <span
+                                                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${meta.bg} ${meta.text} ${meta.border}`}
+                                                            >
+                                                                <Send className="w-2.5 h-2.5" />
+                                                                {meta.label}
+                                                            </span>
+                                                        );
+                                                    }
+                                                    return (
+                                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border bg-slate-50 text-slate-500 border-slate-200">
+                                                            <Lock className="w-2.5 h-2.5" />
+                                                            Aguardando Dados Contab.
+                                                        </span>
+                                                    );
+                                                })()}
+                                            </div>
                                         </td>
 
                                         {/* 5. Data Início */}
@@ -751,7 +951,7 @@ export function DismissalMonitorTable({
 
             {/* ── MODAL DE AÇÕES DO DESLIGAMENTO ── */}
             <Dialog open={!!selectedEmployee} onOpenChange={(open) => !open && setSelectedEmployee(null)}>
-                <DialogContent className="max-w-xl bg-white border border-slate-200 text-slate-900 rounded-2xl p-6 shadow-2xl">
+                <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto bg-white border border-slate-200 text-slate-900 rounded-2xl p-6 shadow-2xl">
                     {selectedEmployee && (
                         <>
                             <DialogHeader>
@@ -862,6 +1062,255 @@ export function DismissalMonitorTable({
                                             fileName={selectedEmployee.dismissalProcess.attachment.fileName}
                                             fileData={selectedEmployee.dismissalProcess.attachment.fileData}
                                         />
+                                    )}
+                                </div>
+                            </div>
+
+                            {/* Seção 1.5: Dados para Contabilidade (Trava Obrigatória para Avançar) */}
+                            <div className="space-y-3 pt-3 border-t border-slate-200">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <h5 className="text-xs font-bold uppercase tracking-wider text-indigo-700 flex items-center gap-1.5">
+                                        <Calculator className="w-4 h-4 text-indigo-600" />
+                                        Dados para Contabilidade (Obrigatório para Avançar)
+                                    </h5>
+                                    {(() => {
+                                        const accStatus = selectedEmployee.dismissalProcess?.accounting?.accounting_status;
+                                        const meta = accStatus ? ACCOUNTING_STATUS_META[accStatus] : null;
+                                        return meta ? (
+                                            <span
+                                                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${meta.bg} ${meta.text} ${meta.border}`}
+                                            >
+                                                <CheckCircle2 className="w-3 h-3" />
+                                                {meta.label}
+                                            </span>
+                                        ) : (
+                                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border bg-rose-50 text-rose-700 border-rose-200">
+                                                <Lock className="w-3 h-3" />
+                                                Trava Ativa — Preenchimento Obrigatório
+                                            </span>
+                                        );
+                                    })()}
+                                </div>
+
+                                <div className="bg-indigo-50/40 border border-indigo-200/70 rounded-xl p-4 space-y-3">
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                        <div className="space-y-1">
+                                            <Label className="text-[11px] font-bold text-slate-700">
+                                                Motivo do Desligamento <span className="text-red-500">*</span>
+                                            </Label>
+                                            <select
+                                                value={motivoDesligamento}
+                                                onChange={(e) => setMotivoDesligamento(e.target.value)}
+                                                className="w-full h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                            >
+                                                <option value="">Selecione o motivo...</option>
+                                                {MOTIVOS_DESLIGAMENTO.map((m) => (
+                                                    <option key={m} value={m}>
+                                                        {m}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        </div>
+
+                                        <div className="space-y-1">
+                                            <Label className="text-[11px] font-bold text-slate-700">
+                                                Tipo de Aviso <span className="text-red-500">*</span>
+                                            </Label>
+                                            <select
+                                                value={tipoAviso}
+                                                onChange={(e) => setTipoAviso(e.target.value)}
+                                                className="w-full h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                            >
+                                                <option value="">Selecione o tipo de aviso...</option>
+                                                {TIPOS_AVISO.map((t) => (
+                                                    <option key={t} value={t}>
+                                                        {t}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                    </div>
+
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                        <div className="space-y-1">
+                                            <Label className="text-[11px] font-bold text-slate-700">
+                                                Último Dia Trabalhado <span className="text-red-500">*</span>
+                                            </Label>
+                                            <Input
+                                                type="date"
+                                                value={ultimoDiaTrabalhado}
+                                                onChange={(e) => handleUltimoDiaChange(e.target.value)}
+                                                className="h-9 text-xs bg-white border-slate-300"
+                                            />
+                                        </div>
+
+                                        <div className="space-y-1">
+                                            <Label className="text-[11px] font-bold text-slate-700">
+                                                Data Limite de Pagamento (+10d corridos) <span className="text-red-500">*</span>
+                                            </Label>
+                                            <Input
+                                                type="date"
+                                                value={dataLimitePagamento}
+                                                onChange={(e) => setDataLimitePagamento(e.target.value)}
+                                                className="h-9 text-xs bg-white border-slate-300"
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                        <div className="space-y-1">
+                                            <Label className="text-[11px] font-bold text-slate-700">
+                                                Desconto VA (R$) <span className="text-red-500">*</span>
+                                            </Label>
+                                            <Input
+                                                type="number"
+                                                step="0.01"
+                                                min="0"
+                                                placeholder="0.00"
+                                                value={descontoVa}
+                                                onChange={(e) => setDescontoVa(e.target.value)}
+                                                className="h-9 text-xs bg-white border-slate-300"
+                                            />
+                                        </div>
+
+                                        <div className="space-y-1">
+                                            <Label className="text-[11px] font-bold text-slate-700">
+                                                Desconto VT (R$) <span className="text-red-500">*</span>
+                                            </Label>
+                                            <Input
+                                                type="number"
+                                                step="0.01"
+                                                min="0"
+                                                placeholder="0.00"
+                                                value={descontoVt}
+                                                onChange={(e) => setDescontoVt(e.target.value)}
+                                                className="h-9 text-xs bg-white border-slate-300"
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div className="space-y-1.5">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <Label className="text-[11px] font-bold text-slate-700">
+                                                Outros Eventos para Contabilidade <span className="text-red-500">*</span>
+                                            </Label>
+                                            <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-indigo-800 cursor-pointer select-none">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={semOutrosEventos}
+                                                    onChange={(e) => {
+                                                        setSemOutrosEventos(e.target.checked);
+                                                        if (e.target.checked) setOutrosEventosContabilidade("");
+                                                    }}
+                                                    className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                                                />
+                                                Sem outros eventos
+                                            </label>
+                                        </div>
+                                        <Textarea
+                                            placeholder="Faltas, DSR, horas extras, empréstimo, EPI/uniforme não devolvido, etc."
+                                            value={outrosEventosContabilidade}
+                                            onChange={(e) => setOutrosEventosContabilidade(e.target.value)}
+                                            disabled={semOutrosEventos}
+                                            rows={2}
+                                            className="text-xs bg-white border-slate-300 disabled:bg-slate-100 disabled:text-slate-400"
+                                        />
+                                    </div>
+
+                                    <div className="space-y-1">
+                                        <Label className="text-[11px] font-bold text-slate-700">
+                                            Chave PIX / Dados Bancários do Colaborador (Conferidos) <span className="text-red-500">*</span>
+                                        </Label>
+                                        <Input
+                                            type="text"
+                                            placeholder="Ex: CPF 000.000.000-00 (Banco Itaú) ou chave PIX conferida"
+                                            value={chavePixColaborador}
+                                            onChange={(e) => setChavePixColaborador(e.target.value)}
+                                            className="h-9 text-xs bg-white border-slate-300"
+                                        />
+                                    </div>
+
+                                    {missingAccountingFields.length > 0 && (
+                                        <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-start gap-2">
+                                            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                                            <div>
+                                                <span className="font-bold">Campos pendentes para liberar envio:</span>{" "}
+                                                {missingAccountingFields.join(" • ")}
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                        <span className="text-[11px] text-slate-500">
+                                            Ao avançar, o card entra na fila automática do Agente (<code>PENDENTE_ENVIO</code>).
+                                        </span>
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            onClick={handleAdvanceToAccounting}
+                                            disabled={savingAccounting || missingAccountingFields.length > 0}
+                                            className="h-9 px-4 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
+                                        >
+                                            <Send className="w-3.5 h-3.5 mr-1.5" />
+                                            {savingAccounting
+                                                ? "Salvando..."
+                                                : selectedEmployee.dismissalProcess?.accounting?.accounting_status
+                                                ? "Atualizar Dados e Reenviar p/ Contabilidade"
+                                                : "Avançar para Contabilidade"}
+                                        </Button>
+                                    </div>
+
+                                    {/* Resumo de rastreamento do Agente / Contabilidade */}
+                                    {selectedEmployee.dismissalProcess?.accounting?.accounting_status && (
+                                        <div className="pt-2 border-t border-indigo-200/60 space-y-2 text-[11px] text-slate-600">
+                                            <div className="flex flex-wrap gap-x-4 gap-y-1">
+                                                {selectedEmployee.dismissalProcess.accounting.accounting_sent_at && (
+                                                    <span>
+                                                        <strong>Enviado em:</strong>{" "}
+                                                        {safeFormatDate(selectedEmployee.dismissalProcess.accounting.accounting_sent_at, "dd/MM/yyyy HH:mm")}
+                                                    </span>
+                                                )}
+                                                {selectedEmployee.dismissalProcess.accounting.trct_net_amount !== null &&
+                                                    selectedEmployee.dismissalProcess.accounting.trct_net_amount !== undefined && (
+                                                        <span>
+                                                            <strong>Líquido TRCT:</strong> R${" "}
+                                                            {Number(selectedEmployee.dismissalProcess.accounting.trct_net_amount).toLocaleString("pt-BR", {
+                                                                minimumFractionDigits: 2,
+                                                                maximumFractionDigits: 2
+                                                            })}
+                                                        </span>
+                                                    )}
+                                                {selectedEmployee.dismissalProcess.accounting.conta_azul_payable_id && (
+                                                    <span>
+                                                        <strong>Conta Azul ID:</strong>{" "}
+                                                        <code>{selectedEmployee.dismissalProcess.accounting.conta_azul_payable_id}</code>
+                                                    </span>
+                                                )}
+                                            </div>
+                                            {Array.isArray(selectedEmployee.dismissalProcess.accounting.history) &&
+                                                selectedEmployee.dismissalProcess.accounting.history.length > 0 && (
+                                                    <div className="bg-white/80 rounded-lg border border-slate-200/80 p-2 space-y-1 max-h-28 overflow-y-auto">
+                                                        <div className="text-[10px] font-bold uppercase text-slate-400 flex items-center gap-1">
+                                                            <History className="w-3 h-3" />
+                                                            Histórico Contabilidade / Agente
+                                                        </div>
+                                                        {[...selectedEmployee.dismissalProcess.accounting.history]
+                                                            .reverse()
+                                                            .slice(0, 5)
+                                                            .map((h: any, idx: number) => (
+                                                                <div key={idx} className="text-[11px] text-slate-600 flex items-start justify-between gap-2">
+                                                                    <span>
+                                                                        <strong className="text-slate-800">{h.status}</strong>
+                                                                        {h.notes ? ` — ${h.notes}` : ""}
+                                                                    </span>
+                                                                    <span className="text-[10px] text-slate-400 shrink-0">
+                                                                        {safeFormatDate(h.at, "dd/MM HH:mm")}
+                                                                    </span>
+                                                                </div>
+                                                            ))}
+                                                    </div>
+                                                )}
+                                        </div>
                                     )}
                                 </div>
                             </div>
