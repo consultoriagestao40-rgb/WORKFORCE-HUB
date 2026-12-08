@@ -2107,34 +2107,42 @@ export async function uploadCandidateDocuments(
 }
 
 export async function extractDataFromDocumentImages(candidateId: string) {
-    const candidate = await prisma.recruitmentCandidate.findUnique({ where: { id: candidateId } });
-    if (!candidate) throw new Error("Candidato não encontrado.");
+    try {
+        const candidate = await prisma.recruitmentCandidate.findUnique({ where: { id: candidateId } });
+        if (!candidate) return { success: false, error: "Candidato não encontrado." };
 
-    const docFiles = (candidate.documentationFiles as Record<string, string>) || {};
-    const fileEntries = Object.entries(docFiles).filter(([_, val]) => val && typeof val === 'string');
+        const docFiles = (candidate.documentationFiles as Record<string, string>) || {};
+        const fileEntries = Object.entries(docFiles).filter(([_, val]) => val && typeof val === 'string');
 
-    if (fileEntries.length === 0) {
-        return { success: false, error: "Nenhum documento anexado para leitura." };
-    }
+        if (fileEntries.length === 0) {
+            return { success: false, error: "Nenhum documento anexado para leitura." };
+        }
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) throw new Error("Chave Gemini não configurada");
+        const apiKey = process.env.GEMINI_API_KEY;
+        if (!apiKey) return { success: false, error: "Chave Gemini não configurada no servidor." };
 
-    const parts: any[] = [
-        {
-            text: `Você é um leitor OCR especialista em extrair dados de documentos de identificação brasileiros (RG, CPF, CNH, Carteira de Trabalho CTPS, Certidões, Comprovante de Residência).
-Analise as imagens enviadas dos documentos do candidato "${candidate.name}" e extraia com 100% de precisão todos os campos legíveis disponíveis.
+        const parts: any[] = [
+            {
+                text: `Você é um leitor OCR especialista em extrair dados de documentos de identificação brasileiros (RG, CPF, CNH, Carteira de Trabalho CTPS, Título de Eleitor, Certidões, Comprovante de Residência).
+Analise todas as imagens/PDFs enviados dos documentos do candidato "${candidate.name}" e extraia com 100% de precisão todos os campos legíveis disponíveis. Deixe como string vazia "" os campos que não aparecerem nos documentos.
 
-Responda ESTRITAMENTE em formato JSON valido no seguinte schema:
+Responda ESTRITAMENTE em formato JSON válido no seguinte schema:
 {
+  "nomeCompleto": "Nome Completo do Candidato",
   "cpf": "000.000.000-00",
   "rgNumero": "12.345.678-9",
   "rgOrgaoEmissor": "SSP",
   "rgUf": "PR",
   "rgDataEmissao": "YYYY-MM-DD",
   "birthDate": "YYYY-MM-DD",
-  "gender": "Masculino/Feminino",
-  "address": "Rua, numero, bairro, cidade - UF",
+  "gender": "Masculino ou Feminino",
+  "address": "Rua, numero, bairro, cidade - UF, CEP",
+  "cep": "00000-000",
+  "logradouro": "Nome da rua",
+  "numero": "123",
+  "bairro": "Bairro",
+  "cidade": "Cidade",
+  "uf": "PR",
   "nomeMae": "Nome Completo da Mae",
   "nomePai": "Nome Completo do Pai",
   "ctpsNumero": "1234567",
@@ -2142,90 +2150,110 @@ Responda ESTRITAMENTE em formato JSON valido no seguinte schema:
   "ctpsUf": "PR",
   "ctpsDataEmissao": "YYYY-MM-DD",
   "pisNumero": "000.00000.00-0",
+  "tituloEleitor": "0000 0000 0000",
+  "tituloEleitorZona": "000",
+  "tituloEleitorSecao": "0000",
   "estadoCivil": "Solteiro(a)/Casado(a)",
   "grauInstrucao": "Ensino Medio/Superior/...",
   "naturalidadeCidade": "Curitiba",
   "naturalidadeUf": "PR"
 }`
-        }
-    ];
+            }
+        ];
 
-    for (const [key, val] of fileEntries) {
-        if (val.startsWith("data:")) {
-            const matches = val.match(/^data:(.+?);base64,(.+)$/);
-            if (matches && matches.length === 3) {
-                const mimeType = matches[1];
-                const base64Data = matches[2];
-                if (mimeType.startsWith("image/") || mimeType === "application/pdf") {
-                    parts.push({
-                        inline_data: {
-                            mime_type: mimeType,
-                            data: base64Data
-                        }
-                    });
+        for (const [_key, val] of fileEntries) {
+            if (val.startsWith("data:")) {
+                const matches = val.match(/^data:(.+?);base64,(.+)$/);
+                if (matches && matches.length === 3) {
+                    const mimeType = matches[1];
+                    const base64Data = matches[2];
+                    if (mimeType.startsWith("image/") || mimeType === "application/pdf") {
+                        parts.push({
+                            inline_data: {
+                                mime_type: mimeType,
+                                data: base64Data
+                            }
+                        });
+                    }
                 }
             }
         }
-    }
 
-    if (parts.length <= 1) {
-        return { success: false, error: "Nenhum arquivo legível encontrado nos anexos." };
-    }
+        if (parts.length <= 1) {
+            return { success: false, error: "Nenhum arquivo legível (imagem ou PDF) encontrado nos anexos." };
+        }
 
-    const models = ["gemini-2.5-flash", "gemini-1.5-flash", "gemini-2.0-flash-exp"];
-    let response = null;
-    let lastError = "";
+        const models = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite"];
+        let response = null;
+        let lastError = "";
 
-    for (const model of models) {
-        try {
-            const url = `https://generativelanguage.googleapis.com/v1/models/${model}:generateContent?key=${apiKey}`;
-            const res = await fetch(url, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ contents: [{ parts }] })
-            });
+        for (const model of models) {
+            try {
+                const url = `https://generativelanguage.googleapis.com/v1/models/${model}:generateContent?key=${apiKey}`;
+                const res = await fetch(url, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ contents: [{ parts }] })
+                });
 
-            if (res.ok) {
-                response = res;
-                break;
-            } else {
-                const errText = await res.text();
-                lastError = `Model ${model} failed with ${res.status}: ${errText}`;
+                if (res.ok) {
+                    response = res;
+                    break;
+                } else {
+                    const errText = await res.text();
+                    lastError = `Model ${model} (${res.status}): ${errText.slice(0, 220)}`;
+                }
+            } catch (e: any) {
+                lastError = e?.message || String(e);
             }
-        } catch (e: any) {
-            lastError = e?.message || String(e);
         }
+
+        if (!response) {
+            console.error("[extractDataFromDocumentImages] Falha Gemini:", lastError);
+            return { success: false, error: `Falha ao ler documentos via Gemini OCR: ${lastError}` };
+        }
+
+        const json = await response.json();
+        const rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (!rawText) return { success: false, error: "Resposta da IA vazia." };
+
+        const cleaned = cleanJsonResponse(rawText);
+        const extractedData = JSON.parse(cleaned);
+
+        const existingExtra = (candidate.extraFields as Record<string, any>) || {};
+        const mergedExtra: Record<string, any> = { ...existingExtra };
+        Object.entries(extractedData).forEach(([k, v]) => {
+            if (v && typeof v === 'string' && v.trim() !== '') {
+                mergedExtra[k] = v.trim();
+            }
+        });
+
+        // Normalizar aliases usados pelo wizard
+        if (mergedExtra.rgNumero && !mergedExtra.rg) mergedExtra.rg = mergedExtra.rgNumero;
+        if (mergedExtra.address && !mergedExtra.endereco) mergedExtra.endereco = mergedExtra.address;
+        if (mergedExtra.birthDate && !mergedExtra.dataNascimento) mergedExtra.dataNascimento = mergedExtra.birthDate;
+
+        const isPlaceholderName = !candidate.name || /^candidato\s*\(/i.test(candidate.name.trim());
+        const resolvedName =
+            isPlaceholderName && mergedExtra.nomeCompleto
+                ? mergedExtra.nomeCompleto
+                : candidate.name;
+
+        await prisma.recruitmentCandidate.update({
+            where: { id: candidateId },
+            data: {
+                name: resolvedName,
+                extraFields: mergedExtra,
+                email: mergedExtra.email || candidate.email,
+            }
+        });
+
+        revalidatePath('/admin/recrutamento');
+        return { success: true, extractedData: mergedExtra, resolvedName };
+    } catch (error: any) {
+        console.error("[extractDataFromDocumentImages] Erro:", error);
+        return { success: false, error: error?.message || "Erro ao ler documentos com IA." };
     }
-
-    if (!response) {
-        throw new Error(`Erro ao conectar com Gemini OCR: ${lastError}`);
-    }
-
-    const json = await response.json();
-    const rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!rawText) throw new Error("Resposta da IA vazia");
-
-    const cleaned = cleanJsonResponse(rawText);
-    const extractedData = JSON.parse(cleaned);
-
-    const existingExtra = (candidate.extraFields as Record<string, any>) || {};
-    const mergedExtra = { ...existingExtra };
-    Object.entries(extractedData).forEach(([k, v]) => {
-        if (v && typeof v === 'string' && v.trim() !== '') {
-            mergedExtra[k] = v;
-        }
-    });
-
-    await prisma.recruitmentCandidate.update({
-        where: { id: candidateId },
-        data: {
-            extraFields: mergedExtra,
-            email: mergedExtra.email || candidate.email,
-        }
-    });
-
-    revalidatePath('/admin/recrutamento');
-    return { success: true, extractedData: mergedExtra };
 }
 
 export async function approveDocumentation(candidateId: string) {

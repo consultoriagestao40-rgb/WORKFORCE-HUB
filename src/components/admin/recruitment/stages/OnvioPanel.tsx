@@ -58,6 +58,9 @@ export function OnvioPanel({
     const [mounted, setMounted] = useState(false);
     const [confirming, setConfirming] = useState(false);
     const [sendingRpa, setSendingRpa] = useState(false);
+    const [extractingOcr, setExtractingOcr] = useState(false);
+    const [ocrOverride, setOcrOverride] = useState<{ extraFields?: any; name?: string } | null>(null);
+    const [wizardVersion, setWizardVersion] = useState(0);
     const [liveWizardData, setLiveWizardData] = useState<any>(null);
     const [showReviewModal, setShowReviewModal] = useState(false);
 
@@ -170,16 +173,36 @@ export function OnvioPanel({
         });
     }, []);
 
+    async function runOcrExtraction(isManual: boolean = false) {
+        if (!candidateId || extractingOcr) return;
+        setExtractingOcr(true);
+        try {
+            const res: any = await extractDataFromDocumentImages(candidateId);
+            if (res?.success) {
+                setOcrOverride({
+                    extraFields: res.extractedData || {},
+                    name: res.resolvedName || undefined,
+                });
+                setWizardVersion(v => v + 1);
+                toast.success("IA Gemini leu os documentos anexados e preencheu a ficha de admissão!");
+                if (onUpdate) onUpdate();
+            } else if (isManual && res?.error) {
+                toast.error(res.error);
+            } else if (!isManual && res?.error && !res.error.includes("Nenhum documento anexado")) {
+                toast.error(`Leitura automática de documentos falhou: ${res.error}`);
+            }
+        } catch (err: any) {
+            toast.error(err?.message || "Erro ao ler documentos com IA.");
+        } finally {
+            setExtractingOcr(false);
+        }
+    }
+
     useEffect(() => {
         if ((!extraFields?.cpf || !extraFields?.rgNumero) && candidateId) {
-            extractDataFromDocumentImages(candidateId).then(res => {
-                if (res.success && onUpdate) {
-                    toast.success("IA Gemini leu os documentos anexados e preencheu a ficha de admissão!");
-                    onUpdate();
-                }
-            }).catch(() => {});
+            runOcrExtraction(false);
         }
-    }, [candidateId, extraFields?.cpf, extraFields?.rgNumero]);
+    }, [candidateId]);
 
     const sanitizeCpf = (c?: string) => {
         if (!c || c.includes("000.000.000")) return "";
@@ -191,36 +214,43 @@ export function OnvioPanel({
         return p;
     };
 
+    const effectiveExtra = useMemo(
+        () => ({ ...(extraFields || {}), ...(ocrOverride?.extraFields || {}) }),
+        [extraFields, ocrOverride]
+    );
+
+    const effectiveName = ocrOverride?.name || effectiveExtra?.nomeCompleto || candidateName || "";
+
     const wizardInitialData = useMemo(() => ({
-        name: candidateName || "",
-        email: email || extraFields?.email || "",
-        phone: sanitizePhone(phone || extraFields?.phone || extraFields?.whatsapp),
-        cpf: sanitizeCpf(cpf || extraFields?.cpf || extraFields?.cpfNumero || extraFields?.cpf_numero),
-        birthDate: birthDate || extraFields?.birthDate || extraFields?.dataNascimento || extraFields?.birth_date || "",
-        gender: gender || extraFields?.gender || extraFields?.genero || "",
-        address: address || extraFields?.address || extraFields?.endereco || "",
-        rg: rg || extraFields?.rg || extraFields?.rgNumero || extraFields?.rg_numero || "",
-        roleId: roleId || extraFields?.roleId || "",
-        salary: salary ? String(salary) : (extraFields?.salary || "0"),
-        admissionDate: startDate || extraFields?.startDate || new Date().toISOString().split('T')[0],
-        companyId: companyId || extraFields?.companyId || "",
-        companyName: companyName || extraFields?.companyName || "",
-        postoId: postoId || extraFields?.postoId || "",
+        name: /^candidato\s*\(/i.test(effectiveName.trim()) ? (effectiveExtra?.nomeCompleto || "") : effectiveName,
+        email: email || effectiveExtra?.email || "",
+        phone: sanitizePhone(phone || effectiveExtra?.phone || effectiveExtra?.whatsapp),
+        cpf: sanitizeCpf(cpf || effectiveExtra?.cpf || effectiveExtra?.cpfNumero || effectiveExtra?.cpf_numero),
+        birthDate: birthDate || effectiveExtra?.birthDate || effectiveExtra?.dataNascimento || effectiveExtra?.birth_date || "",
+        gender: gender || effectiveExtra?.gender || effectiveExtra?.genero || "",
+        address: address || effectiveExtra?.address || effectiveExtra?.endereco || "",
+        rg: rg || effectiveExtra?.rg || effectiveExtra?.rgNumero || effectiveExtra?.rg_numero || "",
+        roleId: roleId || effectiveExtra?.roleId || "",
+        salary: salary ? String(salary) : (effectiveExtra?.salary || "0"),
+        admissionDate: startDate || effectiveExtra?.startDate || new Date().toISOString().split('T')[0],
+        companyId: companyId || effectiveExtra?.companyId || "",
+        companyName: companyName || effectiveExtra?.companyName || "",
+        postoId: postoId || effectiveExtra?.postoId || "",
         extraFields: {
-            ...extraFields,
-            roleId: roleId || extraFields?.roleId,
-            companyId: companyId || extraFields?.companyId,
-            companyName: companyName || extraFields?.companyName,
-            cpf: sanitizeCpf(cpf || extraFields?.cpf || extraFields?.cpfNumero || extraFields?.cpf_numero),
-            rg: rg || extraFields?.rg || extraFields?.rgNumero || extraFields?.rg || extraFields?.rg_numero,
-            rgNumero: rg || extraFields?.rgNumero || extraFields?.rg || extraFields?.rg_numero,
-            birthDate: birthDate || extraFields?.birthDate || extraFields?.dataNascimento || extraFields?.birth_date,
-            gender: gender || extraFields?.gender || extraFields?.genero,
-            address: address || extraFields?.address || extraFields?.endereco,
-            phone: sanitizePhone(phone || extraFields?.phone || extraFields?.whatsapp),
-            email: email || extraFields?.email,
+            ...effectiveExtra,
+            roleId: roleId || effectiveExtra?.roleId,
+            companyId: companyId || effectiveExtra?.companyId,
+            companyName: companyName || effectiveExtra?.companyName,
+            cpf: sanitizeCpf(cpf || effectiveExtra?.cpf || effectiveExtra?.cpfNumero || effectiveExtra?.cpf_numero),
+            rg: rg || effectiveExtra?.rg || effectiveExtra?.rgNumero || effectiveExtra?.rg_numero,
+            rgNumero: rg || effectiveExtra?.rgNumero || effectiveExtra?.rg || effectiveExtra?.rg_numero,
+            birthDate: birthDate || effectiveExtra?.birthDate || effectiveExtra?.dataNascimento || effectiveExtra?.birth_date,
+            gender: gender || effectiveExtra?.gender || effectiveExtra?.genero,
+            address: address || effectiveExtra?.address || effectiveExtra?.endereco,
+            phone: sanitizePhone(phone || effectiveExtra?.phone || effectiveExtra?.whatsapp),
+            email: email || effectiveExtra?.email,
         }
-    }), [candidateId, candidateName, email, phone, cpf, birthDate, gender, address, rg, roleId, salary, startDate, companyId, companyName, postoId]);
+    }), [candidateId, effectiveName, email, phone, cpf, birthDate, gender, address, rg, roleId, salary, startDate, companyId, companyName, postoId, effectiveExtra]);
 
     const reviewData = liveWizardData || wizardInitialData;
     const reviewExtra = reviewData.extraFields || {};
@@ -277,10 +307,32 @@ export function OnvioPanel({
                         }
                     </p>
                 </div>
+
+                <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => runOcrExtraction(true)}
+                    disabled={extractingOcr}
+                    className="bg-white/10 hover:bg-white/20 text-white border-white/25 text-xs font-bold h-9 px-3.5 rounded-xl shrink-0 cursor-pointer"
+                >
+                    {extractingOcr ? (
+                        <>
+                            <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+                            Lendo documentos...
+                        </>
+                    ) : (
+                        <>
+                            <Bot className="w-3.5 h-3.5 mr-1.5 text-teal-300" />
+                            Ler Documentos com IA
+                        </>
+                    )}
+                </Button>
             </div>
 
             <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm">
                 <EmployeeOnvioWizard
+                    key={`${candidateId}-${wizardVersion}`}
                     initialData={wizardInitialData}
                     selectedPostoId={postoId || extraFields?.postoId}
                     situations={dropdowns.situations}
