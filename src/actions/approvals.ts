@@ -133,7 +133,7 @@ export async function getApprovalMetrics() {
         }),
         prisma.approvalRequest.findMany({
             where: { status: ApprovalStatus.APROVADO },
-            select: { id: true, executionPayload: true }
+            select: { id: true, type: true, executionPayload: true }
         }),
         prisma.approvalRequest.count({
             where: { status: ApprovalStatus.REPROVADO }
@@ -141,23 +141,54 @@ export async function getApprovalMetrics() {
         prisma.approvalRequest.findMany({
             where: {
                 status: ApprovalStatus.APROVADO,
-                type: { in: [ApprovalType.DESLIGAMENTO, ApprovalType.OUTROS, ApprovalType.AJUSTE_SALARIAL] }
+                type: {
+                    in: [
+                        ApprovalType.MUDANCA_POSTO,
+                        ApprovalType.MUDANCA_ESCALA,
+                        ApprovalType.MUDANCA_HORARIO,
+                        ApprovalType.AJUSTE_SALARIAL,
+                        ApprovalType.OUTROS
+                    ]
+                }
             },
             select: { id: true, executionPayload: true }
         })
     ]);
 
-    const completedTotal = allApproved.filter(r => {
-        const wf = ((r.executionPayload as any) || {}).agentWorkflow;
-        const st = String(wf?.accounting_status || "").toUpperCase();
-        return st === "PAGO" || st === "CONCLUIDO" || Boolean(wf?.completed_at) || Boolean(wf?.paid_at);
-    }).length;
+    const internalRhTypes = new Set<string>([
+        ApprovalType.MUDANCA_POSTO,
+        ApprovalType.MUDANCA_ESCALA,
+        ApprovalType.MUDANCA_HORARIO,
+        ApprovalType.AJUSTE_SALARIAL,
+        ApprovalType.OUTROS
+    ]);
+    const accountingAgentTypes = new Set<string>([
+        ApprovalType.DESLIGAMENTO,
+        ApprovalType.FERIAS
+    ]);
 
-    const approvedTotal = Math.max(0, allApproved.length - completedTotal);
+    const isCompletedRow = (r: { type: string; executionPayload: any }) => {
+        const payload = (r.executionPayload as any) || {};
+        const wf = payload.agentWorkflow;
+        const st = String(wf?.accounting_status || "").toUpperCase();
+        if (st === "PAGO" || st === "CONCLUIDO" || Boolean(wf?.completed_at) || Boolean(wf?.paid_at)) {
+            return true;
+        }
+        if (internalRhTypes.has(r.type) && Boolean(payload.rhConclusion)) {
+            return true;
+        }
+        return false;
+    };
+
+    const completedTotal = allApproved.filter(isCompletedRow).length;
+    const approvedTotal = allApproved.filter(r => accountingAgentTypes.has(r.type) && !isCompletedRow(r)).length;
 
     const waitingRh = allApprovedRhTypes.filter(r => {
         const payload = (r.executionPayload as any) || {};
-        return !payload.rhConclusion;
+        const wf = payload.agentWorkflow;
+        const st = String(wf?.accounting_status || "").toUpperCase();
+        const doneByAgent = st === "PAGO" || st === "CONCLUIDO" || Boolean(wf?.completed_at) || Boolean(wf?.paid_at);
+        return !payload.rhConclusion && !doneByAgent;
     }).length;
 
     return {
@@ -598,6 +629,31 @@ export async function processApprovalDecision(
             }
 
             // Se APROVAR no N2:
+            const isMonitoredType = request.type === ApprovalType.DESLIGAMENTO || request.type === ApprovalType.FERIAS;
+            const currentPayload = ((request.executionPayload as Record<string, any>) || {});
+            const nextPayload = isMonitoredType
+                ? {
+                      ...currentPayload,
+                      agentWorkflow: {
+                          ...(currentPayload.agentWorkflow || {}),
+                          accounting_status: currentPayload.agentWorkflow?.accounting_status || "PENDENTE_ENVIO",
+                          monitoring_active: true,
+                          monitoring_type: request.type,
+                          updated_at: now.toISOString(),
+                          updated_by: user.name,
+                          history: [
+                              ...(Array.isArray(currentPayload.agentWorkflow?.history) ? currentPayload.agentWorkflow.history : []),
+                              {
+                                  status: "PENDENTE_ENVIO",
+                                  at: now.toISOString(),
+                                  by: user.name,
+                                  notes: `Aprovado no N2 — monitoramento de ${request.type === ApprovalType.FERIAS ? "Férias" : "Rescisão"} ativado para envio à Contabilidade pelo Agente IA.`,
+                              },
+                          ],
+                      },
+                  }
+                : currentPayload;
+
             await prisma.approvalRequest.update({
                 where: { id: requestId },
                 data: {
@@ -606,7 +662,8 @@ export async function processApprovalDecision(
                     n2ApproverName: user.name,
                     n2ApprovedAt: now,
                     n2Decision: "APROVADO",
-                    n2Feedback: feedback || "Aprovado no N2."
+                    n2Feedback: feedback || "Aprovado no N2.",
+                    ...(isMonitoredType ? { executionPayload: nextPayload } : {})
                 }
             });
 

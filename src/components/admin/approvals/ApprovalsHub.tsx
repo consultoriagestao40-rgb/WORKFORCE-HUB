@@ -35,20 +35,36 @@ import { ptBR } from "date-fns/locale";
 import { processApprovalDecision, deleteApprovalRequests, rejectDeleteRequest, concludeRhExecution, markApprovalRequestsCompleted } from "@/actions/approvals";
 import { ACCOUNTING_STATUS_META, isAccountingCompleted } from "@/lib/dismissal-accounting-constants";
 
-// Tipos aprovados que dependem de execução manual do RH/DP (incluindo desligamento após aprovação N2)
-const RH_MANUAL_TYPES = ["OUTROS", "AJUSTE_SALARIAL", "DESLIGAMENTO"];
+// Tipos monitorados pelo Agente IA (Contabilidade -> Conta Azul -> Pagamento): ficam na aba Aprovados até serem pagos/concluídos
+const ACCOUNTING_AGENT_TYPES = ["DESLIGAMENTO", "FERIAS"];
+// Movimentações internas: NÃO entram em Aprovados; vão para Execução RH & DP e depois para Concluídos
+const INTERNAL_RH_TYPES = ["MUDANCA_POSTO", "MUDANCA_ESCALA", "MUDANCA_HORARIO", "AJUSTE_SALARIAL", "OUTROS"];
+
+const isAgentCompleted = (req: { status: string; type?: string; executionPayload?: any }): boolean => {
+    if (req.status !== "APROVADO") return false;
+    const wf = req.executionPayload?.agentWorkflow;
+    if (wf && (isAccountingCompleted(wf.accounting_status) || Boolean(wf.completed_at) || Boolean(wf.paid_at))) {
+        return true;
+    }
+    // Movimentações internas concluídas pelo RH vão direto para Concluídos
+    if (req.type && INTERNAL_RH_TYPES.includes(req.type) && req.executionPayload?.rhConclusion) {
+        return true;
+    }
+    return false;
+};
+
 const getRhState = (req: { status: string; type: string; executionPayload?: any }): "NONE" | "WAITING" | "DONE" | "NOT_DONE" => {
-    if (req.status !== "APROVADO" || !RH_MANUAL_TYPES.includes(req.type)) return "NONE";
+    if (req.status !== "APROVADO" || !INTERNAL_RH_TYPES.includes(req.type)) return "NONE";
+    if (isAgentCompleted(req)) return "DONE";
     const c = req.executionPayload?.rhConclusion;
     if (!c) return "WAITING";
     return c.outcome === "NAO_EXECUTADO" ? "NOT_DONE" : "DONE";
 };
 
-const isAgentCompleted = (req: { status: string; executionPayload?: any }): boolean => {
+const isApprovedForAccountingAgent = (req: { status: string; type: string; executionPayload?: any }): boolean => {
     if (req.status !== "APROVADO") return false;
-    const wf = req.executionPayload?.agentWorkflow;
-    if (!wf) return false;
-    return isAccountingCompleted(wf.accounting_status) || Boolean(wf.completed_at) || Boolean(wf.paid_at);
+    if (!ACCOUNTING_AGENT_TYPES.includes(req.type)) return false;
+    return !isAgentCompleted(req);
 };
 import { toast } from "sonner";
 import {
@@ -165,7 +181,7 @@ export function ApprovalsHub({
     const [completionNote, setCompletionNote] = useState("");
     const rhWaitingCount = requests.filter(r => getRhState(r) === "WAITING").length;
     const completedCount = requests.filter(r => isAgentCompleted(r)).length;
-    const approvedInProgressCount = requests.filter(r => r.status === "APROVADO" && !isAgentCompleted(r)).length;
+    const approvedInProgressCount = requests.filter(r => isApprovedForAccountingAgent(r)).length;
     const [searchTerm, setSearchTerm] = useState("");
     const [selectedType, setSelectedType] = useState<string>("ALL");
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -206,7 +222,7 @@ export function ApprovalsHub({
         } else if (selectedTab === "RH_WAITING") {
             if (getRhState(req) !== "WAITING") return false;
         } else if (selectedTab === "APROVADO") {
-            if (req.status !== "APROVADO" || isAgentCompleted(req)) return false;
+            if (!isApprovedForAccountingAgent(req)) return false;
         } else if (selectedTab === "CONCLUIDO") {
             if (!isAgentCompleted(req)) return false;
         } else if (selectedTab === "REPROVADO") {
@@ -676,6 +692,22 @@ export function ApprovalsHub({
                 </div>
 
                 <div 
+                    onClick={() => setSelectedTab("APROVADO")}
+                    className={`p-3.5 rounded-xl border transition-all cursor-pointer bg-white shadow-xs ${
+                        selectedTab === "APROVADO"
+                            ? "border-emerald-400 ring-2 ring-emerald-400/20 bg-emerald-50/20" 
+                            : "border-slate-200 hover:border-slate-300"
+                    }`}
+                >
+                    <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-slate-600">Aprovados</span>
+                        <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                    </div>
+                    <div className="text-2xl font-bold text-emerald-600 mt-1.5">{approvedInProgressCount}</div>
+                    <p className="text-[11px] text-slate-400 mt-0.5">Férias e Rescisão (Agente)</p>
+                </div>
+
+                <div 
                     onClick={() => setSelectedTab("RH_WAITING")}
                     className={`p-3.5 rounded-xl border transition-all cursor-pointer bg-white shadow-xs relative overflow-hidden ${
                         selectedTab === "RH_WAITING"
@@ -702,22 +734,6 @@ export function ApprovalsHub({
                     <p className="text-[11px] text-amber-700/80 font-medium mt-0.5">
                         {rhWaitingCount > 0 ? "Pendente de ação do RH" : "Fila zerada"}
                     </p>
-                </div>
-
-                <div 
-                    onClick={() => setSelectedTab("APROVADO")}
-                    className={`p-3.5 rounded-xl border transition-all cursor-pointer bg-white shadow-xs ${
-                        selectedTab === "APROVADO"
-                            ? "border-emerald-400 ring-2 ring-emerald-400/20 bg-emerald-50/20" 
-                            : "border-slate-200 hover:border-slate-300"
-                    }`}
-                >
-                    <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-slate-600">Aprovados</span>
-                        <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-                    </div>
-                    <div className="text-2xl font-bold text-emerald-600 mt-1.5">{approvedInProgressCount}</div>
-                    <p className="text-[11px] text-slate-400 mt-0.5">Contab. / Conta Azul</p>
                 </div>
 
                 <div 
@@ -810,6 +826,14 @@ export function ApprovalsHub({
                         N2 ({metrics.pendingN2})
                     </button>
                     <button
+                        onClick={() => setSelectedTab("APROVADO")}
+                        className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-all ${
+                            selectedTab === "APROVADO" ? "bg-emerald-600 text-white shadow-xs" : "text-slate-600 hover:text-slate-900"
+                        }`}
+                    >
+                        Aprovadas ({approvedInProgressCount})
+                    </button>
+                    <button
                         onClick={() => setSelectedTab("RH_WAITING")}
                         className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-all inline-flex items-center gap-1.5 ${
                             selectedTab === "RH_WAITING" ? "bg-amber-500 text-white shadow-xs font-bold" : "text-slate-600 hover:text-slate-900"
@@ -819,14 +843,6 @@ export function ApprovalsHub({
                             <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
                         )}
                         Execução RH & DP ({rhWaitingCount})
-                    </button>
-                    <button
-                        onClick={() => setSelectedTab("APROVADO")}
-                        className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-all ${
-                            selectedTab === "APROVADO" ? "bg-emerald-600 text-white shadow-xs" : "text-slate-600 hover:text-slate-900"
-                        }`}
-                    >
-                        Aprovadas ({approvedInProgressCount})
                     </button>
                     <button
                         onClick={() => setSelectedTab("CONCLUIDO")}

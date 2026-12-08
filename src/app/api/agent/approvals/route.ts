@@ -50,6 +50,8 @@ export async function GET(request: NextRequest) {
             },
         });
 
+        const accountingAgentTypes = new Set<string>([ApprovalType.DESLIGAMENTO, ApprovalType.FERIAS]);
+
         const mapped = rows
             .map((req) => {
                 const payload = (req.executionPayload as Record<string, any>) || {};
@@ -63,8 +65,9 @@ export async function GET(request: NextRequest) {
 
                 const paidAt = wf.paid_at || dismissalAcc.paid_at || null;
                 const completedAt = wf.completed_at || dismissalAcc.completed_at || null;
+                const isInternalDone = !accountingAgentTypes.has(req.type) && Boolean(payload.rhConclusion);
                 const isCompleted =
-                    isAccountingCompleted(accountingStatus) || Boolean(paidAt) || Boolean(completedAt);
+                    isAccountingCompleted(accountingStatus) || Boolean(paidAt) || Boolean(completedAt) || isInternalDone;
 
                 return {
                     id: req.id,
@@ -97,7 +100,8 @@ export async function GET(request: NextRequest) {
                 };
             })
             .filter((item) => {
-                if (tabParam === "APROVADO" && item.is_completed) return false;
+                // Na aba APROVADO entram somente processos monitorados pelo Agente (Férias e Rescisão/Desligamento)
+                if (tabParam === "APROVADO" && (item.is_completed || !accountingAgentTypes.has(item.type))) return false;
                 if (tabParam === "CONCLUIDO" && !item.is_completed) return false;
                 if (accountingStatusParam && item.accounting_status !== accountingStatusParam) return false;
                 return true;
