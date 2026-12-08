@@ -2150,9 +2150,10 @@ Responda ESTRITAMENTE em formato JSON válido no seguinte schema:
   "ctpsUf": "PR",
   "ctpsDataEmissao": "YYYY-MM-DD",
   "pisNumero": "000.00000.00-0",
-  "tituloEleitor": "0000 0000 0000",
+  "tituloEleitorNumero": "0000 0000 0000",
   "tituloEleitorZona": "000",
   "tituloEleitorSecao": "0000",
+  "tituloEleitorUf": "PR",
   "estadoCivil": "Solteiro(a)/Casado(a)",
   "grauInstrucao": "Ensino Medio/Superior/...",
   "naturalidadeCidade": "Curitiba",
@@ -2232,6 +2233,8 @@ Responda ESTRITAMENTE em formato JSON válido no seguinte schema:
         if (mergedExtra.rgNumero && !mergedExtra.rg) mergedExtra.rg = mergedExtra.rgNumero;
         if (mergedExtra.address && !mergedExtra.endereco) mergedExtra.endereco = mergedExtra.address;
         if (mergedExtra.birthDate && !mergedExtra.dataNascimento) mergedExtra.dataNascimento = mergedExtra.birthDate;
+        if (mergedExtra.tituloEleitor && !mergedExtra.tituloEleitorNumero) mergedExtra.tituloEleitorNumero = mergedExtra.tituloEleitor;
+        if (mergedExtra.tituloEleitorNumero && !mergedExtra.tituloEleitor) mergedExtra.tituloEleitor = mergedExtra.tituloEleitorNumero;
 
         const isPlaceholderName = !candidate.name || /^candidato\s*\(/i.test(candidate.name.trim());
         const resolvedName =

@@ -493,7 +493,7 @@ export function EmployeeOnvioWizard({
                 return "";
             };
 
-            const dataKey = `${initialData.id || ""}_${initialData.cpf || ""}_${initialData.name || ""}`;
+            const dataKey = `${initialData.id || ""}_${initialData.cpf || ""}_${initialData.name || ""}_${postos.length > 0 ? (selectedPosto?.id || "loaded") : "loading"}`;
             if (dataKey && initialKeyRef.current === dataKey) return;
             initialKeyRef.current = dataKey;
 
@@ -518,17 +518,18 @@ export function EmployeeOnvioWizard({
                 setAdmissionDate(safeFormatDate(initialData.admissionDate));
             }
             
-            // Inicializa valores a partir do initialData se existir, respeitando valores 0
-            setSalary(initialData.salary !== undefined && initialData.salary !== null ? String(initialData.salary) : (selectedPosto ? String(selectedPosto.baseSalary || 0) : "0"));
-            setInsalubridade(initialData.insalubridade !== undefined && initialData.insalubridade !== null ? String(initialData.insalubridade) : (selectedPosto ? String(selectedPosto.insalubridade || 0) : "0"));
-            setPericulosidade(initialData.periculosidade !== undefined && initialData.periculosidade !== null ? String(initialData.periculosidade) : (selectedPosto ? String(selectedPosto.periculosidade || 0) : "0"));
-            setGratificacao(initialData.gratificacao !== undefined && initialData.gratificacao !== null ? String(initialData.gratificacao) : (selectedPosto ? String(selectedPosto.gratificacao || 0) : "0"));
-            setOutrosAdicionais(initialData.outrosAdicionais !== undefined && initialData.outrosAdicionais !== null ? String(initialData.outrosAdicionais) : (selectedPosto ? String(selectedPosto.outrosAdicionais || 0) : "0"));
+            // Inicializa valores a partir do initialData se existir, fazendo fallback para os valores do Posto quando 0/ausente
+            const hasExplicitPositive = (v: any) => v !== undefined && v !== null && String(v).trim() !== "" && Number(v) > 0;
+            setSalary(hasExplicitPositive(initialData.salary) ? String(initialData.salary) : (selectedPosto ? String(selectedPosto.baseSalary || 0) : (initialData.salary !== undefined && initialData.salary !== null ? String(initialData.salary) : "0")));
+            setInsalubridade(hasExplicitPositive(initialData.insalubridade) ? String(initialData.insalubridade) : (selectedPosto ? String(selectedPosto.insalubridade || 0) : "0"));
+            setPericulosidade(hasExplicitPositive(initialData.periculosidade) ? String(initialData.periculosidade) : (selectedPosto ? String(selectedPosto.periculosidade || 0) : "0"));
+            setGratificacao(hasExplicitPositive(initialData.gratificacao) ? String(initialData.gratificacao) : (selectedPosto ? String(selectedPosto.gratificacao || 0) : "0"));
+            setOutrosAdicionais(hasExplicitPositive(initialData.outrosAdicionais) ? String(initialData.outrosAdicionais) : (selectedPosto ? String(selectedPosto.outrosAdicionais || 0) : "0"));
             setDependentsCount(initialData.dependentsCount !== undefined && initialData.dependentsCount !== null ? String(initialData.dependentsCount) : "0");
             setAjudaCusto(initialData.ajudaCusto !== undefined && initialData.ajudaCusto !== null ? String(initialData.ajudaCusto) : "0");
             setAdicionalViagem(initialData.adicionalViagem !== undefined && initialData.adicionalViagem !== null ? String(initialData.adicionalViagem) : "0");
-            setValeAlimentacao(initialData.valeAlimentacao !== undefined && initialData.valeAlimentacao !== null ? String(initialData.valeAlimentacao) : (selectedPosto ? String(selectedPosto.valeAlimentacao || 0) : "0"));
-            setValeTransporte(initialData.valeTransporte !== undefined && initialData.valeTransporte !== null ? String(initialData.valeTransporte) : (selectedPosto ? String(selectedPosto.valeTransporte || 0) : "0"));
+            setValeAlimentacao(hasExplicitPositive(initialData.valeAlimentacao) ? String(initialData.valeAlimentacao) : (selectedPosto ? String(selectedPosto.valeAlimentacao || 0) : "0"));
+            setValeTransporte(hasExplicitPositive(initialData.valeTransporte) ? String(initialData.valeTransporte) : (selectedPosto ? String(selectedPosto.valeTransporte || 0) : "0"));
             setWorkload(initialData.workload !== undefined && initialData.workload !== null ? String(initialData.workload) : (selectedPosto ? String(selectedPosto.requiredWorkload || 220) : "220"));
 
             if (initialData.birthDate) {
@@ -617,7 +618,7 @@ export function EmployeeOnvioWizard({
             setCnhValidade(safeFormatDate(extra.cnhValidade));
             setCnhUf(extra.cnhUf || "");
 
-            setTituloEleitorNumero(extra.tituloEleitorNumero || "");
+            setTituloEleitorNumero(extra.tituloEleitorNumero || extra.tituloEleitor || "");
             setTituloEleitorZona(extra.tituloEleitorZona || "");
             setTituloEleitorSecao(extra.tituloEleitorSecao || "");
             setTituloEleitorUf(extra.tituloEleitorUf || "");
