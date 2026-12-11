@@ -31,8 +31,8 @@ let isRunning = false; // evita processamento paralelo
 
 function findChromePath() {
     const paths = [
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         "/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
         "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
         "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
