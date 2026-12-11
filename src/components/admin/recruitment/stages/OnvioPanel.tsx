@@ -199,7 +199,7 @@ export function OnvioPanel({
     }
 
     useEffect(() => {
-        if ((!extraFields?.cpf || !extraFields?.rgNumero) && candidateId) {
+        if (!extraFields?.ocrProcessedAt && (!extraFields?.cpf || !extraFields?.rgNumero) && candidateId) {
             runOcrExtraction(false);
         }
     }, [candidateId]);

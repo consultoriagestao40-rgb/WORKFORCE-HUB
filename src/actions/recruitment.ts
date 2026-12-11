@@ -1642,13 +1642,13 @@ Retorne EXCLUSIVAMENTE um objeto JSON puro, sem markdown ou texto extra, neste f
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) throw new Error("Chave Gemini não configurada");
 
-    const models = ["gemini-2.5-flash", "gemini-1.5-flash", "gemini-2.0-flash-exp"];
+    const models = ["gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-flash-latest"];
     let response = null;
     let lastError = "";
 
     for (const model of models) {
         try {
-            const url = `https://generativelanguage.googleapis.com/v1/models/${model}:generateContent?key=${apiKey}`;
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
             const res = await fetch(url, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -2184,13 +2184,13 @@ Responda ESTRITAMENTE em formato JSON válido no seguinte schema:
             return { success: false, error: "Nenhum arquivo legível (imagem ou PDF) encontrado nos anexos." };
         }
 
-        const models = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite"];
+        const models = ["gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-flash-latest"];
         let response = null;
         let lastError = "";
 
         for (const model of models) {
             try {
-                const url = `https://generativelanguage.googleapis.com/v1/models/${model}:generateContent?key=${apiKey}`;
+                const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
                 const res = await fetch(url, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
@@ -2235,6 +2235,7 @@ Responda ESTRITAMENTE em formato JSON válido no seguinte schema:
         if (mergedExtra.birthDate && !mergedExtra.dataNascimento) mergedExtra.dataNascimento = mergedExtra.birthDate;
         if (mergedExtra.tituloEleitor && !mergedExtra.tituloEleitorNumero) mergedExtra.tituloEleitorNumero = mergedExtra.tituloEleitor;
         if (mergedExtra.tituloEleitorNumero && !mergedExtra.tituloEleitor) mergedExtra.tituloEleitor = mergedExtra.tituloEleitorNumero;
+        mergedExtra.ocrProcessedAt = new Date().toISOString();
 
         const isPlaceholderName = !candidate.name || /^candidato\s*\(/i.test(candidate.name.trim());
         const resolvedName =

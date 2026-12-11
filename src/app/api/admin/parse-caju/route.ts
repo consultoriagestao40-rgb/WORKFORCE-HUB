@@ -71,7 +71,7 @@ Retorne EXCLUSIVAMENTE um JSON puro sem markdown no formato:
 
         if (imageCount === 0) return null;
 
-        const models = ["gemini-2.5-flash", "gemini-1.5-flash"];
+        const models = ["gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-flash-latest"];
         for (const model of models) {
             try {
                 const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;

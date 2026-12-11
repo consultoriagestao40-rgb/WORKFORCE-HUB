@@ -120,7 +120,7 @@ Responda APENAS em formato JSON válido com as seguintes chaves:
   "episNecessarios": "Lista de EPIs obrigatórios separados por vírgula"
 }`;
 
-                const aiRes = await fetch(`https://generativelanguage.googleapis.com/v1/models/gemini-2.5-flash:generateContent?key=${apiKey}`, {
+                const aiRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent?key=${apiKey}`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
